@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
+import { ThemeInitScript } from "../components/theme/theme-init-script";
 import { ThemeProvider } from "../components/theme/theme-provider";
-import { THEME_INIT_SCRIPT } from "../lib/theme";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -20,10 +20,8 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
-      </head>
       <body>
+        <ThemeInitScript />
         <ThemeProvider>{children}</ThemeProvider>
       </body>
     </html>

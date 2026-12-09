@@ -23,6 +23,17 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Check,
+  CheckCheck,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  Lightbulb,
+  RotateCw,
+  Send,
+  ThumbsDown,
+  ThumbsUp,
+  X,
   Users,
 } from "lucide-react";
 import { DashboardTopbar } from "../dashboard/primitives";
@@ -30,6 +41,7 @@ import { DashboardMobileNav, DashboardSidebar } from "../dashboard/dashboard-nav
 import { getSessionUserIdentity } from "../dashboard/session";
 import { getApiBaseUrl } from "../../lib/api-base-url";
 import { fetchBookmarkStatus, togglePolicyBookmark } from "../bookmarks/bookmarks-data";
+import { useHinoraAiAssistantEnabled } from "../../lib/system-settings";
 
 type PolicyStatus = "DRAFT" | "UNDER_REVIEW" | "PUBLISHED" | "ARCHIVED";
 type PolicyType = "POLICY" | "GUIDELINE" | "PROCEDURE";
@@ -90,15 +102,17 @@ type ChatMessage = {
   id: string;
   role: "assistant" | "user";
   content: string;
+  createdAt: string;
 };
 
-type WorkspaceTab = "summary" | "highlights" | "related" | "history";
+type WorkspaceTab = "summary" | "highlights" | "related" | "history" | "ask";
 
-const workspaceTabs: Array<{ id: WorkspaceTab; label: string }> = [
+const workspaceTabs: Array<{ id: WorkspaceTab; label: string; highlight?: boolean }> = [
   { id: "summary", label: "Summary" },
   { id: "highlights", label: "Key Highlights" },
   { id: "related", label: "Related Policies" },
   { id: "history", label: "Version History" },
+  { id: "ask", label: "Ask Hinora", highlight: true },
 ];
 
 function cx(...classes: Array<string | false | null | undefined>) {
@@ -195,6 +209,13 @@ function formatDateTime(value: string) {
     month: "short",
     day: "numeric",
     year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(new Date(value));
+}
+
+function formatAskClock(value: string) {
+  return new Intl.DateTimeFormat("en-US", {
     hour: "numeric",
     minute: "2-digit",
   }).format(new Date(value));
@@ -587,6 +608,12 @@ function PolicyReaderExperienceInner({
   );
   const [questionInput, setQuestionInput] = useState("");
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [showAskContext, setShowAskContext] = useState(true);
+  const [showAllSuggestions, setShowAllSuggestions] = useState(false);
+  const [suggestionOffset, setSuggestionOffset] = useState(0);
+  const [answerFeedback, setAnswerFeedback] = useState<Record<string, "up" | "down">>({});
+  const [copiedAnswerId, setCopiedAnswerId] = useState<string | null>(null);
+  const askThreadRef = useRef<HTMLDivElement | null>(null);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isBookmarked, setIsBookmarked] = useState(false);
   const [readingProgress, setReadingProgress] = useState(0);
@@ -594,6 +621,7 @@ function PolicyReaderExperienceInner({
   const [pagesViewed, setPagesViewed] = useState(initialReading?.pagesViewed ?? 0);
   const [scrollDepthPercent, setScrollDepthPercent] = useState(initialReading?.scrollDepthPercent ?? 0);
   const [timeSpentSeconds, setTimeSpentSeconds] = useState(initialReading?.timeSpentSeconds ?? 0);
+  const assistantEnabled = useHinoraAiAssistantEnabled();
   const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<WorkspaceTab>("summary");
   const [summaryExpanded, setSummaryExpanded] = useState(false);
   const documentViewerRef = useRef<HTMLDivElement | null>(null);
@@ -673,20 +701,17 @@ function PolicyReaderExperienceInner({
 
   const summaryHighlights = useMemo(() => (policy ? getSummaryHighlights(policy) : []), [policy]);
   const suggestedQuestions = useMemo(() => (policy ? getSuggestedQuestions(policy) : []), [policy]);
-  const chatThread = useMemo(() => {
-    if (!policy) {
-      return chatMessages;
+  const visibleSuggestions = useMemo(() => {
+    if (suggestedQuestions.length === 0) {
+      return [];
     }
 
-    return [
-      {
-        id: `${policy.id}-welcome`,
-        role: "assistant" as const,
-        content: `You are reading ${policy.title}. Ask for a summary, department coverage, category, status, or the main purpose of this document.`,
-      },
-      ...chatMessages,
+    const rotated = [
+      ...suggestedQuestions.slice(suggestionOffset % suggestedQuestions.length),
+      ...suggestedQuestions.slice(0, suggestionOffset % suggestedQuestions.length),
     ];
-  }, [policy, chatMessages]);
+    return showAllSuggestions ? rotated : rotated.slice(0, 4);
+  }, [suggestedQuestions, suggestionOffset, showAllSuggestions]);
   const estimatedReadingMinutes = policy ? getEstimatedReadingMinutes(policy) : 12;
   const estimatedPages = policy ? getEstimatedPageCount(policy) : 8;
   const requiredActiveSeconds = Math.max(90, Math.round(estimatedReadingMinutes * 60 * 0.55));
@@ -711,6 +736,12 @@ function PolicyReaderExperienceInner({
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (!assistantEnabled && activeWorkspaceTab === "ask") {
+      setActiveWorkspaceTab("summary");
+    }
+  }, [assistantEnabled, activeWorkspaceTab]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1014,11 +1045,12 @@ function PolicyReaderExperienceInner({
     }
 
     const answer = buildAskHinoraAnswer(policy, trimmedQuestion);
+    const createdAt = new Date().toISOString();
 
     setChatMessages((current) => [
       ...current,
-      { id: `user-${current.length}`, role: "user", content: trimmedQuestion },
-      { id: `assistant-${current.length}`, role: "assistant", content: answer },
+      { id: `user-${Date.now()}`, role: "user", content: trimmedQuestion, createdAt },
+      { id: `assistant-${Date.now()}`, role: "assistant", content: answer, createdAt },
     ]);
     setQuestionInput("");
   }
@@ -1027,6 +1059,26 @@ function PolicyReaderExperienceInner({
     event.preventDefault();
     handleAskHinora(questionInput);
   }
+
+  function handleAnswerFeedback(messageId: string, value: "up" | "down") {
+    setAnswerFeedback((current) => ({ ...current, [messageId]: value }));
+  }
+
+  async function handleCopyAnswer(message: ChatMessage) {
+    try {
+      await navigator.clipboard.writeText(message.content);
+      setCopiedAnswerId(message.id);
+      window.setTimeout(() => {
+        setCopiedAnswerId((current) => (current === message.id ? null : current));
+      }, 1600);
+    } catch {
+      setCopiedAnswerId(null);
+    }
+  }
+
+  useEffect(() => {
+    askThreadRef.current?.scrollTo({ top: askThreadRef.current.scrollHeight, behavior: "smooth" });
+  }, [chatMessages]);
 
   function handleToggleListenMode() {
     if (!policy || typeof window === "undefined" || !("speechSynthesis" in window)) {
@@ -1228,7 +1280,10 @@ function PolicyReaderExperienceInner({
                   <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                     <div className="border-b border-slate-200 px-4">
                       <div className="flex gap-1 overflow-x-auto">
-                        {workspaceTabs.map((tab) => {
+                        {(assistantEnabled
+                          ? workspaceTabs
+                          : workspaceTabs.filter((tab) => tab.id !== "ask")
+                        ).map((tab) => {
                           const active = activeWorkspaceTab === tab.id;
 
                           return (
@@ -1237,12 +1292,20 @@ function PolicyReaderExperienceInner({
                               type="button"
                               onClick={() => setActiveWorkspaceTab(tab.id)}
                               className={cx(
-                                "relative shrink-0 px-3.5 py-3.5 text-sm font-semibold transition",
+                                "relative inline-flex shrink-0 items-center gap-2 px-3.5 py-3.5 text-sm font-semibold transition",
                                 active
                                   ? "text-[var(--color-active-menu)]"
                                   : "text-slate-500 hover:text-slate-700",
                               )}
                             >
+                              {tab.highlight ? (
+                                <Sparkles
+                                  className={cx(
+                                    "h-4 w-4",
+                                    active ? "text-[var(--color-active-menu)]" : "text-[var(--color-active-menu)]/80",
+                                  )}
+                                />
+                              ) : null}
                               {tab.label}
                               {active ? (
                                 <span className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-[var(--color-active-menu)]" />
@@ -1408,91 +1471,222 @@ function PolicyReaderExperienceInner({
                           </div>
                         </div>
                       ) : null}
+
+                      {activeWorkspaceTab === "ask" ? (
+                        <div>
+                          <div className="mb-4 flex items-start gap-3">
+                            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--color-active-menu)] text-white">
+                              <Sparkles className="h-5 w-5" />
+                            </span>
+                            <div>
+                              <div className="text-lg font-bold text-slate-900">Ask Hinora</div>
+                              <p className="mt-0.5 text-sm text-slate-500">
+                                Get answers and insights about this policy.
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_280px]">
+                            <div className="flex min-h-[480px] flex-col">
+                              {showAskContext ? (
+                                <div className="mb-4 flex items-start gap-3 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm leading-6 text-slate-600">
+                                  <p className="min-w-0 flex-1">
+                                    You are reading {policy.title}. Ask for a summary, department coverage, category, status, or the main purpose of this document.
+                                  </p>
+                                  <button
+                                    type="button"
+                                    aria-label="Dismiss context"
+                                    onClick={() => setShowAskContext(false)}
+                                    className="mt-0.5 rounded-md p-0.5 text-slate-400 transition hover:bg-white hover:text-slate-600"
+                                  >
+                                    <X className="h-4 w-4" />
+                                  </button>
+                                </div>
+                              ) : null}
+
+                              <div
+                                ref={askThreadRef}
+                                className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1"
+                              >
+                                {chatMessages.length === 0 ? (
+                                  <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 px-4 py-8 text-center text-sm text-slate-500">
+                                    Ask a question or pick a suggestion to get started.
+                                  </div>
+                                ) : (
+                                  chatMessages.map((message) =>
+                                    message.role === "user" ? (
+                                      <div key={message.id} className="flex justify-end">
+                                        <div className="max-w-[85%]">
+                                          <div className="rounded-2xl rounded-br-md bg-blue-50 px-4 py-3 text-sm leading-6 text-slate-700">
+                                            {message.content}
+                                          </div>
+                                          <div className="mt-1 flex items-center justify-end gap-1 text-[0.7rem] font-medium text-slate-400">
+                                            <span>{formatAskClock(message.createdAt)}</span>
+                                            <CheckCheck className="h-3.5 w-3.5 text-[var(--color-active-menu)]" />
+                                          </div>
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      <div key={message.id} className="flex items-start gap-3">
+                                        <span className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--color-active-menu)] text-white">
+                                          <Bot className="h-4 w-4" />
+                                        </span>
+                                        <div className="min-w-0 flex-1 rounded-2xl border border-slate-200 bg-white px-4 py-4 shadow-sm">
+                                          <p className="text-sm leading-7 text-slate-600">{message.content}</p>
+                                          <div className="mt-4 border-t border-slate-100 pt-3">
+                                            <div className="text-[0.7rem] font-bold uppercase tracking-[0.12em] text-slate-400">
+                                              Sources
+                                            </div>
+                                            <div className="mt-2 flex items-center justify-between gap-3 rounded-xl bg-slate-50 px-3 py-2.5">
+                                              <div className="flex min-w-0 items-center gap-2">
+                                                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-[var(--color-active-menu)]">
+                                                  <FileText className="h-4 w-4" />
+                                                </span>
+                                                <div className="min-w-0">
+                                                  <div className="truncate text-sm font-semibold text-slate-800">
+                                                    {policy.title}
+                                                  </div>
+                                                  <div className="text-xs text-slate-500">
+                                                    Version {policy.version} • Overview
+                                                  </div>
+                                                </div>
+                                              </div>
+                                              <ExternalLink className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                                            </div>
+                                          </div>
+                                          <div className="mt-3 flex flex-wrap items-center gap-3 text-xs font-semibold text-slate-500">
+                                            <button
+                                              type="button"
+                                              onClick={() => handleAnswerFeedback(message.id, "up")}
+                                              className={cx(
+                                                "inline-flex items-center gap-1.5 transition hover:text-slate-800",
+                                                answerFeedback[message.id] === "up" && "text-[var(--color-active-menu)]",
+                                              )}
+                                            >
+                                              <ThumbsUp className="h-3.5 w-3.5" />
+                                              Helpful
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => handleAnswerFeedback(message.id, "down")}
+                                              className={cx(
+                                                "inline-flex items-center gap-1.5 transition hover:text-slate-800",
+                                                answerFeedback[message.id] === "down" && "text-[var(--color-error)]",
+                                              )}
+                                            >
+                                              <ThumbsDown className="h-3.5 w-3.5" />
+                                              Not helpful
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => void handleCopyAnswer(message)}
+                                              className="inline-flex items-center gap-1.5 transition hover:text-slate-800"
+                                            >
+                                              {copiedAnswerId === message.id ? (
+                                                <Check className="h-3.5 w-3.5 text-[var(--color-success)]" />
+                                              ) : (
+                                                <Copy className="h-3.5 w-3.5" />
+                                              )}
+                                              {copiedAnswerId === message.id ? "Copied" : "Copy answer"}
+                                            </button>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    ),
+                                  )
+                                )}
+                              </div>
+
+                              <div className="mt-4 flex flex-wrap items-center gap-2">
+                                {[
+                                  { label: "Summarize this policy", question: "Summarize this policy" },
+                                  { label: "Who needs to follow this policy?", question: "Who needs to follow this policy?" },
+                                  { label: "What are the key responsibilities?", question: "What are the key responsibilities?" },
+                                ].map((action) => (
+                                  <button
+                                    key={action.label}
+                                    type="button"
+                                    onClick={() => handleAskHinora(action.question)}
+                                    className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-[var(--color-active-menu)] transition hover:bg-blue-50"
+                                  >
+                                    {action.label}
+                                  </button>
+                                ))}
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveWorkspaceTab("related")}
+                                  className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-[var(--color-active-menu)] transition hover:bg-blue-50"
+                                >
+                                  Show related policies
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="Refresh suggestions"
+                                  onClick={() => setSuggestionOffset((current) => current + 1)}
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-500 transition hover:bg-slate-50"
+                                >
+                                  <RotateCw className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+
+                              <form onSubmit={handleAskSubmit} className="relative mt-4">
+                                <input
+                                  type="text"
+                                  value={questionInput}
+                                  onChange={(event) => setQuestionInput(event.target.value)}
+                                  placeholder="Ask a question about this policy..."
+                                  className="h-12 w-full rounded-2xl border border-slate-200 bg-white px-4 pr-14 text-sm text-slate-800 outline-none transition focus:border-[var(--color-active-menu)]"
+                                />
+                                <button
+                                  type="submit"
+                                  aria-label="Send question"
+                                  className="absolute right-1.5 top-1/2 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-xl bg-[var(--color-active-menu)] text-white"
+                                >
+                                  <Send className="h-4 w-4" />
+                                </button>
+                              </form>
+                              <p className="mt-3 inline-flex items-center justify-center gap-1.5 text-center text-[0.7rem] text-slate-400">
+                                <Lock className="h-3 w-3" />
+                                Hinora uses AI to generate answers. Please review important information.
+                              </p>
+                            </div>
+
+                            <aside className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                              <div className="flex items-center gap-2">
+                                <Lightbulb className="h-4 w-4 text-amber-500" />
+                                <div className="text-sm font-bold text-slate-900">Suggested questions</div>
+                              </div>
+                              <div className="mt-3 space-y-2">
+                                {visibleSuggestions.map((question) => (
+                                  <button
+                                    key={question}
+                                    type="button"
+                                    onClick={() => handleAskHinora(question)}
+                                    className="flex w-full items-center justify-between gap-3 rounded-xl border border-slate-200 px-3 py-2.5 text-left text-xs font-semibold leading-5 text-slate-600 transition hover:border-[var(--color-active-menu)]/40 hover:bg-slate-50"
+                                  >
+                                    <span>{question}</span>
+                                    <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
+                                  </button>
+                                ))}
+                              </div>
+                              {suggestedQuestions.length > 4 ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setShowAllSuggestions((current) => !current)}
+                                  className="mt-3 text-xs font-semibold text-[var(--color-active-menu)]"
+                                >
+                                  {showAllSuggestions ? "Show less" : "View more"}
+                                </button>
+                              ) : null}
+                            </aside>
+                          </div>
+                        </div>
+                      ) : null}
                     </div>
                   </div>
                 </div>
 
                 <aside className="space-y-3">
-                  <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-                    <div className="mb-3 flex items-center gap-2">
-                      <span className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-50 text-[var(--color-active-menu)]">
-                        <Bot className="h-4 w-4" />
-                      </span>
-                      <div className="text-sm font-bold text-slate-900">Ask Hinora</div>
-                    </div>
-
-                    <div className="max-h-[180px] space-y-2.5 overflow-y-auto rounded-xl bg-slate-50 px-3 py-3">
-                      {chatThread.map((message) => (
-                        <div
-                          key={message.id}
-                          className={cx(
-                            "rounded-xl px-3 py-2.5 text-sm leading-6",
-                            message.role === "assistant"
-                              ? "bg-white text-slate-600"
-                              : "ml-auto max-w-[92%] bg-[var(--color-active-menu)] text-white",
-                          )}
-                        >
-                          {message.content}
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="mt-3">
-                      <div className="mb-2 text-[0.7rem] font-bold uppercase tracking-[0.12em] text-slate-400">
-                        Suggested questions
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        {suggestedQuestions.slice(0, 3).map((question) => (
-                          <button
-                            key={question}
-                            type="button"
-                            onClick={() => handleAskHinora(question)}
-                            className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-left text-xs font-semibold text-slate-600"
-                          >
-                            {question}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <form onSubmit={handleAskSubmit} className="mt-3 flex gap-2">
-                      <input
-                        type="text"
-                        value={questionInput}
-                        onChange={(event) => setQuestionInput(event.target.value)}
-                        placeholder="Ask a question..."
-                        className="h-10 min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none transition focus:border-[var(--color-active-menu)]"
-                      />
-                      <button
-                        type="submit"
-                        aria-label="Ask Hinora"
-                        className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--color-active-menu)] text-white"
-                      >
-                        <Sparkles className="h-4 w-4" />
-                      </button>
-                    </form>
-                  </div>
-
-                  <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-                    <div className="mb-3 flex items-center gap-2">
-                      <span className="flex h-8 w-8 items-center justify-center rounded-full bg-violet-50 text-[var(--color-ai-accent)]">
-                        <Headphones className="h-4 w-4" />
-                      </span>
-                      <div className="text-sm font-bold text-slate-900">Listen Mode</div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleToggleListenMode}
-                      className={cx(
-                        "inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold text-white",
-                        isSpeaking ? "bg-slate-900" : "bg-[var(--color-ai-accent)]",
-                      )}
-                    >
-                      {isSpeaking ? <PauseCircle className="h-4 w-4" /> : <PlayCircle className="h-4 w-4" />}
-                      <span>{isSpeaking ? "Stop Audio" : "Start Listen Mode"}</span>
-                    </button>
-                  </div>
-
                   <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
                     <div className="text-sm font-bold text-slate-900">Reading Progress</div>
                     <div className="mt-3 flex items-center justify-between text-sm">
@@ -1550,6 +1744,26 @@ function PolicyReaderExperienceInner({
                         <span>Start Compliance</span>
                       </button>
                     ) : null}
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                    <div className="mb-3 flex items-center gap-2">
+                      <span className="flex h-8 w-8 items-center justify-center rounded-full bg-violet-50 text-[var(--color-ai-accent)]">
+                        <Headphones className="h-4 w-4" />
+                      </span>
+                      <div className="text-sm font-bold text-slate-900">Listen Mode</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleListenMode}
+                      className={cx(
+                        "inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl text-sm font-semibold text-white",
+                        isSpeaking ? "bg-slate-900" : "bg-[var(--color-ai-accent)]",
+                      )}
+                    >
+                      {isSpeaking ? <PauseCircle className="h-4 w-4" /> : <PlayCircle className="h-4 w-4" />}
+                      <span>{isSpeaking ? "Stop Audio" : "Start Listen Mode"}</span>
+                    </button>
                   </div>
 
                   <div className="rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">

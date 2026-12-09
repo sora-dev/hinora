@@ -2,153 +2,59 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import { createPortal } from "react-dom";
 import { usePathname, useRouter } from "next/navigation";
 import type { LucideIcon } from "lucide-react";
 import {
   Bot,
   BookOpenText,
   CircleHelp,
-  Files,
-  FolderTree,
-  Home,
-  LayoutDashboard,
   Search,
-  ShieldCheck,
-  ShieldEllipsis,
   UserPlus,
-  Users,
   X,
 } from "lucide-react";
+import { useHinoraAiAssistantEnabled } from "../../lib/system-settings";
+import { ItSupportDialog } from "./it-support-dialog";
+import { getAskHinoraHref, isNavItemActive, type NavItem } from "./navigation";
+import { useResolvedNavVariant, useSidebarPermissions } from "./use-sidebar-permissions";
 
 type CommandItem = {
   id: string;
   title: string;
   description: string;
-  href: string;
+  href?: string;
+  action?: "support";
   section: "Navigation" | "Quick Actions";
   keywords: string[];
   Icon: LucideIcon;
 };
 
-const commandItems: readonly CommandItem[] = [
-  {
-    id: "home",
-    title: "Home / Login",
-    description: "Go back to the Hinora sign in page.",
-    href: "/",
-    section: "Navigation",
-    keywords: ["home", "login", "signin", "landing"],
-    Icon: Home,
-  },
-  {
-    id: "admin-dashboard",
-    title: "Admin Dashboard",
-    description: "Open the admin overview, insights, and approvals screen.",
-    href: "/admin/dashboard",
-    section: "Navigation",
-    keywords: ["admin", "dashboard", "overview", "reports"],
-    Icon: LayoutDashboard,
-  },
-  {
-    id: "admin-policy-management",
-    title: "Policy Management",
-    description: "Open policy management to upload and organize policy documents.",
-    href: "/admin/policy-management",
-    section: "Navigation",
-    keywords: ["policy management", "policy repository", "policies", "upload", "documents"],
-    Icon: Files,
-  },
-  {
-    id: "admin-policy-library",
-    title: "Admin Policy Library",
-    description: "Open the shared policy library experience for administrators.",
-    href: "/admin/policy-library",
-    section: "Navigation",
-    keywords: ["admin policy library", "policy library", "browse policies", "read policy"],
-    Icon: BookOpenText,
-  },
-  {
-    id: "admin-users",
-    title: "User Management",
-    description: "Open the user management page to create, edit, or lock users.",
-    href: "/admin/users",
-    section: "Navigation",
-    keywords: ["users", "user", "management", "accounts", "roles"],
-    Icon: Users,
-  },
-  {
-    id: "admin-categories",
-    title: "Categories",
-    description: "Manage the category tree and organize policy groups.",
-    href: "/admin/categories",
-    section: "Navigation",
-    keywords: ["categories", "category", "taxonomy", "tree", "classification"],
-    Icon: FolderTree,
-  },
-  {
-    id: "admin-roles",
-    title: "Roles & Permissions",
-    description: "Open the roles design screen and permission matrix.",
-    href: "/admin/roles-permissions",
-    section: "Navigation",
-    keywords: ["roles", "permissions", "matrix", "access control"],
-    Icon: ShieldEllipsis,
-  },
-  {
-    id: "employee-dashboard",
-    title: "Employee Dashboard",
-    description: "Open the employee dashboard and personal policy workspace.",
-    href: "/employee/dashboard",
-    section: "Navigation",
-    keywords: ["employee", "dashboard", "user dashboard", "workspace"],
-    Icon: ShieldCheck,
-  },
-  {
-    id: "employee-policy-library",
-    title: "Employee Policy Library",
-    description: "Browse and read policies in the employee policy library.",
-    href: "/employee/policy-library",
-    section: "Navigation",
-    keywords: ["employee policy library", "policy library", "browse", "documents", "reading"],
-    Icon: BookOpenText,
-  },
-  {
-    id: "ask-hinora",
-    title: "Ask Hinora",
-    description: "Jump to the employee dashboard to search policies with AI.",
-    href: "/employee/dashboard",
-    section: "Quick Actions",
-    keywords: ["ask", "ai", "hinora", "assistant", "policy search"],
-    Icon: Bot,
-  },
-  {
-    id: "browse-policies",
-    title: "Browse Policies",
-    description: "Open the employee policy library to browse policy materials.",
-    href: "/employee/policy-library",
-    section: "Quick Actions",
-    keywords: ["policies", "browse", "manuals", "documents"],
-    Icon: BookOpenText,
-  },
-  {
-    id: "create-user",
-    title: "Create User",
-    description: "Go to User Management and create a new user account.",
-    href: "/admin/users",
-    section: "Quick Actions",
-    keywords: ["create", "add", "new user", "invite"],
-    Icon: UserPlus,
-  },
-  {
-    id: "help",
-    title: "Help & Support",
-    description: "Open a supported workspace area and continue from there.",
-    href: "/employee/dashboard",
-    section: "Quick Actions",
-    keywords: ["help", "support", "guide", "assistance"],
-    Icon: CircleHelp,
-  },
-] as const;
+const NAV_DESCRIPTIONS: Record<string, string> = {
+  "/admin/dashboard": "Open the admin overview, insights, and approvals.",
+  "/employee/dashboard": "Open your dashboard and personal policy workspace.",
+  "/admin/policy-library": "Browse and read policies in the admin library.",
+  "/employee/policy-library": "Browse and read policies assigned to you.",
+  "/admin/policy-management": "Upload and organize policy documents.",
+  "/admin/policy-assignments": "Assign policies to people, roles, and departments.",
+  "/admin/categories": "Manage the category tree and policy groups.",
+  "/admin/compliance": "Review organization-wide acknowledgement and assessment status.",
+  "/employee/compliance": "See your tasks, acknowledgements, and certificates.",
+  "/admin/assessments": "Build and edit policy assessments.",
+  "/admin/reports": "Open live reports and catalog charts.",
+  "/admin/users": "Create, edit, or lock user accounts.",
+  "/admin/departments": "Manage departments.",
+  "/employee/departments": "Browse organization departments.",
+  "/admin/locations": "Manage locations.",
+  "/employee/locations": "Browse organization locations.",
+  "/admin/roles-permissions": "Open the roles design screen and permission matrix.",
+  "/admin/audit-logs": "Review signed-in activity and system events.",
+  "/admin/profile": "Manage your personal information and appearance.",
+  "/employee/profile": "Manage your personal information and appearance.",
+  "/admin/settings": "Open organization settings.",
+  "/employee/bookmarks": "Open policies you saved for later.",
+  "/employee/notifications": "Open your inbox.",
+  "/admin/notifications": "Open your inbox.",
+};
 
 function matchesCommand(item: CommandItem, query: string) {
   if (!query) {
@@ -160,6 +66,18 @@ function matchesCommand(item: CommandItem, query: string) {
   return haystack.includes(normalizedQuery);
 }
 
+function navCommand(item: NavItem): CommandItem {
+  return {
+    id: `nav:${item.href}`,
+    title: item.label,
+    description: NAV_DESCRIPTIONS[item.href] ?? `Open ${item.label}.`,
+    href: item.href,
+    section: "Navigation",
+    keywords: [item.label, item.moduleKey ?? "", item.href.replaceAll("/", " ")],
+    Icon: item.Icon,
+  };
+}
+
 export default function GlobalCommandBar({
   placeholder,
   className,
@@ -169,20 +87,88 @@ export default function GlobalCommandBar({
 }) {
   const router = useRouter();
   const pathname = usePathname();
+  const assistantEnabled = useHinoraAiAssistantEnabled();
+  const variant = useResolvedNavVariant(pathname?.startsWith("/admin") ? "admin" : "employee");
+  const { sections, hasAdminPortalAccess } = useSidebarPermissions(
+    undefined,
+    pathname?.startsWith("/admin") ? "admin" : "employee",
+  );
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [isOpen, setIsOpen] = useState(false);
+  const [supportOpen, setSupportOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  const commandItems = useMemo(() => {
+    const navigation = sections.flatMap((section) => section.items.map(navCommand));
+    const libraryHref =
+      navigation.find((item) => item.href?.includes("/policy-library"))?.href ??
+      (hasAdminPortalAccess ? "/admin/policy-library" : "/employee/policy-library");
+    const canCreateUsers = navigation.some((item) => item.href === "/admin/users");
+
+    const quickActions: CommandItem[] = [];
+
+    if (assistantEnabled) {
+      quickActions.push({
+        id: "ask-hinora",
+        title: "Ask Hinora",
+        description: "Search policies with the Hinora assistant.",
+        href: getAskHinoraHref(variant),
+        section: "Quick Actions",
+        keywords: ["ask", "ai", "hinora", "assistant", "policy search"],
+        Icon: Bot,
+      });
+    }
+
+    quickActions.push({
+      id: "browse-policies",
+      title: "Browse Policies",
+      description: "Open the policy library.",
+      href: libraryHref,
+      section: "Quick Actions",
+      keywords: ["policies", "browse", "manuals", "documents", "library"],
+      Icon: BookOpenText,
+    });
+
+    if (canCreateUsers) {
+      quickActions.push({
+        id: "create-user",
+        title: "Create User",
+        description: "Go to User Management and create a new account.",
+        href: "/admin/users",
+        section: "Quick Actions",
+        keywords: ["create", "add", "new user", "invite"],
+        Icon: UserPlus,
+      });
+    }
+
+    quickActions.push({
+      id: "help",
+      title: "Help & Support",
+      description: "Contact IT Support or open the ticketing system.",
+      action: "support",
+      section: "Quick Actions",
+      keywords: ["help", "support", "guide", "assistance", "ticket", "it"],
+      Icon: CircleHelp,
+    });
+
+    return [...navigation, ...quickActions];
+  }, [assistantEnabled, hasAdminPortalAccess, sections, variant]);
 
   const filteredCommands = useMemo(() => {
     const filtered = commandItems.filter((item) => matchesCommand(item, query));
 
     return [...filtered].sort((left, right) => {
-      const leftActive = left.href === pathname ? -1 : 0;
-      const rightActive = right.href === pathname ? -1 : 0;
+      const leftActive = left.href && isNavItemActive(left.href, pathname) ? -1 : 0;
+      const rightActive = right.href && isNavItemActive(right.href, pathname) ? -1 : 0;
       return leftActive - rightActive;
     });
-  }, [pathname, query]);
+  }, [commandItems, pathname, query]);
 
   const activeCommand = filteredCommands[activeIndex];
 
@@ -194,14 +180,14 @@ export default function GlobalCommandBar({
         return;
       }
 
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && isOpen) {
         setIsOpen(false);
       }
     }
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -225,7 +211,13 @@ export default function GlobalCommandBar({
 
   function runCommand(command: CommandItem) {
     closeCommandBar();
-    router.push(command.href);
+    if (command.action === "support") {
+      setSupportOpen(true);
+      return;
+    }
+    if (command.href) {
+      router.push(command.href);
+    }
   }
 
   function handleInputKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
@@ -274,10 +266,14 @@ export default function GlobalCommandBar({
         </span>
       </button>
 
-      {isOpen ? (
-        <div className="fixed inset-0 z-50 bg-slate-950/45 p-4 backdrop-blur-sm sm:p-6" onClick={closeCommandBar}>
+      {mounted && isOpen
+        ? createPortal(
+            <div
+              className="fixed inset-0 z-[80] bg-slate-950/50 p-4 sm:p-6"
+              onClick={closeCommandBar}
+            >
           <div
-            className="mx-auto mt-[8vh] w-full max-w-2xl overflow-hidden rounded-[28px] border border-slate-200 bg-white shadow-[0_24px_80px_rgba(15,23,42,0.22)]"
+            className="mx-auto mt-[8vh] w-full max-w-2xl overflow-hidden rounded-[28px] border border-slate-200 bg-white shadow-[0_24px_80px_rgba(15,23,42,0.28)]"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex items-center gap-3 border-b border-slate-200 px-4 py-3">
@@ -288,7 +284,7 @@ export default function GlobalCommandBar({
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={handleInputKeyDown}
-                placeholder="Search dashboards, users, policies, and quick actions..."
+                placeholder="Search pages and quick actions..."
                 className="h-11 min-w-0 flex-1 border-0 bg-transparent text-[0.98rem] text-slate-900 outline-none"
               />
               <button
@@ -305,7 +301,7 @@ export default function GlobalCommandBar({
               {filteredCommands.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 px-4 py-10 text-center">
                   <div className="text-sm font-semibold text-slate-700">No results found</div>
-                  <p className="mt-1 text-sm text-slate-500">Try searching for users, dashboards, policies, or Hinora.</p>
+                  <p className="mt-1 text-sm text-slate-500">Try a page name like dashboard, users, or profile.</p>
                 </div>
               ) : (
                 Object.entries(groupedCommands).map(([section, items]) => (
@@ -318,6 +314,10 @@ export default function GlobalCommandBar({
                       {items.map((item) => {
                         const commandIndex = filteredCommands.findIndex((command) => command.id === item.id);
                         const isActive = commandIndex === activeIndex;
+                        const isCurrent =
+                          item.section === "Navigation" && item.href
+                            ? isNavItemActive(item.href, pathname)
+                            : false;
 
                         return (
                           <button
@@ -343,7 +343,7 @@ export default function GlobalCommandBar({
                             <span className="min-w-0 flex-1">
                               <span className="flex items-center gap-2">
                                 <span className="truncate text-sm font-bold text-slate-900">{item.title}</span>
-                                {item.href === pathname ? (
+                                {isCurrent ? (
                                   <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[0.68rem] font-bold text-emerald-700">
                                     Current
                                   </span>
@@ -361,12 +361,21 @@ export default function GlobalCommandBar({
             </div>
 
             <div className="flex items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-500">
-              <span>Use the command bar across admin, users, and employee pages.</span>
+              <span>Results match the pages in your sidebar.</span>
               <span className="hidden sm:inline">Enter to open · ↑ ↓ to move · Esc to close</span>
             </div>
           </div>
-        </div>
-      ) : null}
+            </div>,
+            document.body,
+          )
+        : null}
+
+      {mounted
+        ? createPortal(
+            <ItSupportDialog open={supportOpen} onClose={() => setSupportOpen(false)} />,
+            document.body,
+          )
+        : null}
     </>
   );
 }

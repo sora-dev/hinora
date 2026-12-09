@@ -14,6 +14,7 @@ import {
 } from "./navigation";
 import { useSidebarPermissions } from "./use-sidebar-permissions";
 import { useInboxUnreadCount } from "../inbox/use-inbox-unread-count";
+import { useHinoraAiAssistantEnabled } from "../../lib/system-settings";
 
 function cx(...classes: Array<string | false | null | undefined>) {
   return classes.filter(Boolean).join(" ");
@@ -27,28 +28,45 @@ type NavProps = {
 };
 
 function AskHinoraCard({ variant }: { variant: NavVariant }) {
+  const pathname = usePathname();
+  const enabled = useHinoraAiAssistantEnabled();
+  const href = getAskHinoraHref(variant);
+  const active = pathname === href || pathname.startsWith(`${href}/`);
+
+  if (!enabled) {
+    return null;
+  }
+
   return (
-    <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-4">
+    <Link
+      href={href}
+      aria-current={active ? "page" : undefined}
+      className={cx(
+        "mt-4 block rounded-2xl border p-4 transition",
+        active
+          ? "border-white/20 bg-white/[0.08] sidebar-light:border-white sidebar-light:bg-white sidebar-light:shadow-sm"
+          : "border-white/10 bg-white/[0.04] hover:bg-white/[0.07] sidebar-light:border-white/80 sidebar-light:bg-white sidebar-light:shadow-sm sidebar-light:hover:bg-white",
+      )}
+    >
       <div className="flex items-start gap-3">
         <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#8b5cf6] to-[#5b4ae0] text-white shadow-[0_8px_20px_rgba(91,74,224,0.35)]">
           <Sparkles className="h-[18px] w-[18px]" />
         </span>
         <div className="min-w-0">
-          <div className="text-[0.95rem] font-bold text-white">Ask Hinora AI</div>
-          <p className="mt-1 text-[0.8rem] leading-5 text-slate-300/70">
+          <div className="text-[0.95rem] font-bold text-white sidebar-light:text-slate-900">
+            Ask Hinora AI
+          </div>
+          <p className="mt-1 text-[0.8rem] leading-5 text-slate-300/70 sidebar-light:text-slate-500">
             Get help with policies and compliance.
           </p>
         </div>
       </div>
 
-      <Link
-        href={getAskHinoraHref(variant)}
-        className="mt-3.5 flex items-center justify-center gap-2 rounded-xl bg-white/[0.06] py-2.5 text-[0.85rem] font-bold text-[#93aaff] transition hover:bg-white/[0.12] hover:text-white"
-      >
+      <span className="mt-3.5 flex items-center justify-center gap-2 rounded-xl bg-white/[0.06] py-2.5 text-[0.85rem] font-bold text-[#93aaff] sidebar-light:bg-[var(--color-active-menu)] sidebar-light:text-white">
         <span>Ask Now</span>
         <ArrowRight className="h-4 w-4" />
-      </Link>
-    </div>
+      </span>
+    </Link>
   );
 }
 
@@ -79,7 +97,7 @@ export function DashboardSidebar({ variant, roleTitle, className }: NavProps) {
   return (
     <aside
       className={cx(
-        "hidden bg-[linear-gradient(180deg,var(--color-nav-start)_0%,var(--color-nav-end)_100%)] px-4 py-[22px] text-white xl:sticky xl:top-0 xl:flex xl:h-screen xl:w-full xl:flex-col",
+        "hidden bg-[linear-gradient(180deg,var(--color-nav-start)_0%,var(--color-nav-end)_100%)] px-4 py-[22px] text-white sidebar-light:text-slate-800 xl:sticky xl:top-0 xl:flex xl:h-screen xl:w-full xl:flex-col",
         className,
       )}
     >
@@ -103,8 +121,8 @@ export function DashboardSidebar({ variant, roleTitle, className }: NavProps) {
                     className={cx(
                       "flex items-center gap-3 rounded-xl px-3 py-2.5 text-[0.92rem] leading-tight transition",
                       active
-                        ? "bg-[linear-gradient(135deg,var(--color-nav-active)_0%,var(--color-nav-active-end)_100%)] font-bold text-white shadow-[0_10px_24px_rgba(79,70,229,0.35)]"
-                        : "font-medium text-[var(--color-nav-item)] hover:bg-white/[0.06] hover:text-white",
+                        ? "bg-[var(--color-active-menu)] font-bold text-white shadow-[0_10px_24px_color-mix(in_srgb,var(--color-active-menu)_35%,transparent)]"
+                        : "font-medium text-[var(--color-nav-item)] hover:bg-white/[0.06] hover:text-white sidebar-light:hover:bg-white/70 sidebar-light:hover:text-slate-900",
                     )}
                   >
                     <item.Icon className="h-[18px] w-[18px] shrink-0" strokeWidth={active ? 2.3 : 1.9} />
@@ -122,9 +140,7 @@ export function DashboardSidebar({ variant, roleTitle, className }: NavProps) {
         ))}
       </nav>
 
-      <div className="pt-4">
-        <AskHinoraCard variant={variant} />
-      </div>
+      <AskHinoraCard variant={variant} />
     </aside>
   );
 }
@@ -184,6 +200,8 @@ export function DashboardMobileNav({ variant, roleTitle, className }: NavProps) 
               </div>
             </div>
           ))}
+
+          <AskHinoraCard variant={variant} />
         </div>
       </details>
     </div>

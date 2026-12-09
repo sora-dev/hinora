@@ -14,6 +14,7 @@ export type InboxItem = {
   createdAt: string;
   policyId: string | null;
   policyName: string | null;
+  fromEmail: string | null;
   assignedBy: string | null;
   assignedDate: string | null;
   dueDate: string | null;

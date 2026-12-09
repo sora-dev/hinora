@@ -161,6 +161,7 @@ model User {
   lastLoginAt         DateTime?
   avatarUrl           String?
   preferences         Json?
+  mfaEmailEnabled     Boolean    @default(false)
   createdAt           DateTime   @default(now())
   updatedAt           DateTime   @updatedAt
 
@@ -176,12 +177,28 @@ model User {
   assessmentDrafts    AssessmentDraft[]
   readingProgress     PolicyReadingProgress[]
   sessions            UserSession[]
+  emailOtps           EmailOtp[]
   activities          UserActivity[]
   auditLogs           AuditLog[]
   policyAssignments   PolicyAssignment[]
   notificationMessages NotificationMessage[]
   bookmarkCollections BookmarkCollection[]
   policyBookmarks     PolicyBookmark[]
+}
+
+model EmailOtp {
+  id         String    @id @default(uuid())
+  userId     String
+  purpose    String
+  codeHash   String
+  expiresAt  DateTime
+  consumedAt DateTime?
+  attempts   Int       @default(0)
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose, createdAt])
 }
 
 model UserSession {
@@ -621,8 +638,152 @@ model OrganizationSettings {
   language            String
   landingPage         String
   policyVisibility    String
+  securitySettings    Json?
+  documentSettings    Json?
+  systemSettings      Json?
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
+}
+
+enum BackupType {
+  FULL
+  INCREMENTAL
+  DATABASE
+  CONFIGURATION
+}
+
+enum BackupStatus {
+  RUNNING
+  SUCCESS
+  FAILED
+}
+
+enum BackupFrequency {
+  HOURLY
+  DAILY
+  WEEKLY
+  MONTHLY
+}
+
+enum BackupDestination {
+  SUPABASE
+  S3
+}
+
+enum BackupRestoreStatus {
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum BackupExportStatus {
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+model BackupRecord {
+  id             String       @id @default(uuid())
+  backupId       String       @unique
+  name           String
+  type           BackupType
+  status         BackupStatus @default(RUNNING)
+  statusDetail   String?
+  sizeBytes      BigInt       @default(0)
+  createdBy      String
+  createdByUserId String?
+  storageName    String       @default("Database Storage")
+  storageRegion  String       @default("Primary")
+  checksum       String       @default("")
+  durationMs     Int          @default(0)
+  includedItems  String[]     @default([])
+  notes          String       @default("")
+  payload        Json?
+  locked         Boolean      @default(false)
+  restorePoint   Boolean      @default(false)
+  createdAt      DateTime     @default(now())
+  completedAt    DateTime?
+
+  @@index([createdAt])
+  @@index([status, createdAt])
+  @@index([type, createdAt])
+}
+
+model BackupSchedule {
+  id              String            @id @default(uuid())
+  name            String
+  description     String            @default("")
+  backupType      BackupType
+  frequency       BackupFrequency
+  weekday         String            @default("sunday")
+  time            String            @default("02:00")
+  retentionPolicy String            @default("custom")
+  retentionLimit  Int               @default(30)
+  destination     BackupDestination @default(SUPABASE)
+  enabled         Boolean           @default(true)
+  nextRunAt       DateTime
+  lastRunAt       DateTime?
+  createdBy       String
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  @@index([enabled, nextRunAt])
+}
+
+model BackupRetentionPolicy {
+  id                   String   @id @default(uuid())
+  name                 String
+  description          String   @default("")
+  appliesTo            String   @default("all")
+  keepLast             Int      @default(30)
+  cadence              String   @default("daily")
+  protectLocked        Boolean  @default(true)
+  protectRestorePoints Boolean  @default(true)
+  protectInUse         Boolean  @default(true)
+  active               Boolean  @default(true)
+  createdBy            String
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@index([active, appliesTo])
+}
+
+model BackupRestoreRun {
+  id                 String              @id @default(uuid())
+  backupRecordId     String?
+  sourceName         String
+  restoreType        String
+  environment        String
+  includedItems      String[]            @default([])
+  createSafetyBackup Boolean             @default(true)
+  status             BackupRestoreStatus @default(RUNNING)
+  statusDetail       String?
+  requestedBy        String
+  requestedByUserId  String?
+  createdAt          DateTime            @default(now())
+  completedAt        DateTime?
+
+  @@index([createdAt])
+}
+
+model BackupExportJob {
+  id                String             @id @default(uuid())
+  name              String
+  exportType        String
+  format            String
+  destination       String
+  categories        String[]           @default([])
+  status            BackupExportStatus @default(RUNNING)
+  statusDetail      String?
+  sizeBytes         BigInt             @default(0)
+  payload           Json?
+  requestedBy       String
+  requestedByUserId String?
+  createdAt         DateTime           @default(now())
+  completedAt       DateTime?
+
+  @@index([createdAt])
+  @@index([status, createdAt])
 }
 
 enum NotificationAudience {

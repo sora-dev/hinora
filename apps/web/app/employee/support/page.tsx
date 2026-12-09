@@ -1,16 +1,11 @@
 import type { Metadata } from "next";
-import ComingSoon from "../../../components/dashboard/coming-soon";
+import EmployeeSupportExperience from "../../../components/dashboard/employee-support-experience";
 
 export const metadata: Metadata = {
   title: "Hinora | Help & Support",
-  description: "Get help using the Hinora AI Policy System",
+  description: "Contact IT Support or open the ticketing system",
 };
 
 export default function EmployeeSupportPage() {
-  return (
-    <ComingSoon
-      variant="employee"
-      description="Guides for using Hinora, plus a direct line to your compliance team."
-    />
-  );
+  return <EmployeeSupportExperience />;
 }

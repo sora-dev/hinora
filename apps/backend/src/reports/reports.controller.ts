@@ -5,6 +5,11 @@ import { ReportsService } from './reports.service';
 export class ReportsController {
   constructor(private readonly reportsService: ReportsService) {}
 
+  @Get('catalog-summary')
+  catalogSummary(@Query() query: Record<string, string | undefined>) {
+    return this.reportsService.catalogSummary(query);
+  }
+
   @Get(':id')
   snapshot(
     @Param('id') id: string,

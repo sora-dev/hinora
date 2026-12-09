@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { PolicyAnalysisService } from './policy-analysis.service';
 import { PolicyContentExtractorService } from './policy-content-extractor.service';
 import { PolicyAssignmentsService } from '../policy-assignments/policy-assignments.service';
+import { OrganizationSettingsService } from '../organization-settings/organization-settings.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SupabaseStorageService } from '../storage/supabase-storage.service';
 
@@ -43,6 +44,7 @@ export class PoliciesService {
     private readonly policyAnalysisService: PolicyAnalysisService,
     private readonly storage: SupabaseStorageService,
     private readonly policyAssignments: PolicyAssignmentsService,
+    private readonly organizationSettings: OrganizationSettingsService,
   ) {}
 
   async listPolicies(query: ListPoliciesQuery, actorUserId?: string) {
@@ -181,6 +183,94 @@ export class PoliciesService {
     };
   }
 
+  async extractPreview(file: Express.Multer.File | undefined) {
+    if (!file) {
+      throw new BadRequestException('file is required.');
+    }
+    if (!file.buffer?.length) {
+      throw new BadRequestException(
+        'file buffer is missing. Policy uploads must use memory storage.',
+      );
+    }
+
+    const now = new Date();
+    const review = new Date(now);
+    review.setFullYear(review.getFullYear() + 1);
+    const fileTitle = titleFromFileName(file.originalname);
+    const version = versionFromFileName(file.originalname) ?? '1.0';
+
+    const [{ text, pageCount }, departmentRows, categoryRows] = await Promise.all([
+      this.policyContentExtractor.extractDocumentFromUploadedFile(file),
+      this.prisma.department.findMany({
+        where: { status: 'ACTIVE' },
+        select: { name: true },
+        orderBy: { name: 'asc' },
+      }),
+      this.prisma.category.findMany({
+        where: { status: 'ACTIVE' },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      }),
+    ]);
+
+    const departmentNames = departmentRows.map((row) => row.name);
+    const contentTitle = headingFromText(text) ?? fileTitle;
+    const localDescription = descriptionFromText(text);
+    const localKeywords = keywordsFromText(text);
+    const localDepartment = matchLabel(text, departmentNames) ?? matchLabel(fileTitle, departmentNames);
+    const matchedCategory =
+      categoryRows.find((row) =>
+        `${contentTitle} ${text ?? ''}`.toLowerCase().includes(row.name.toLowerCase()),
+      ) ?? null;
+    const localType = typeFromText(`${contentTitle} ${text ?? ''}`);
+
+    let source: 'ai' | 'document' | 'filename' = text ? 'document' : 'filename';
+    let title = contentTitle;
+    let description = localDescription;
+    let department = localDepartment ?? '';
+    let keywords = localKeywords;
+    let type = localType;
+    let categoryId = matchedCategory?.id ?? '';
+
+    if (text && (await this.isAiPolicyAnalysisEnabled())) {
+      const ai = await this.policyAnalysisService.extractUploadPreview({
+        fileTitle,
+        content: text,
+        departments: departmentNames,
+      });
+      if (ai) {
+        source = 'ai';
+        title = ai.title || title;
+        description = ai.description || description;
+        department = ai.department ?? department;
+        keywords = ai.keywords.length > 0 ? ai.keywords : keywords;
+        type = ai.type;
+      }
+    }
+
+    if (!description) {
+      description = `Review and complete this description for ${title}.`;
+    }
+
+    return {
+      data: {
+        title,
+        description: description.slice(0, 500),
+        version,
+        department,
+        pages: pageCount ? String(pageCount) : '',
+        language: detectLanguage(text),
+        keywords,
+        categoryId,
+        type,
+        source,
+        extractedTextChars: text?.length ?? 0,
+        effectiveDate: toDateInputValue(now),
+        reviewDate: toDateInputValue(review),
+      },
+    };
+  }
+
   async uploadPolicy(file: Express.Multer.File | undefined, body: Record<string, unknown>) {
     if (!file) {
       throw new BadRequestException('file is required.');
@@ -210,6 +300,7 @@ export class PoliciesService {
     }
 
     const uploaded = await this.storage.uploadPolicyFile(file);
+    const analyze = await this.isAiPolicyAnalysisEnabled();
 
     try {
       const extractedContent =
@@ -228,14 +319,18 @@ export class PoliciesService {
           createdBy,
           categoryId,
           content: extractedContent,
-          analysisStatus: PolicyAnalysisStatus.IN_PROGRESS,
-          analysisRequestedAt: new Date(),
+          analysisStatus: analyze
+            ? PolicyAnalysisStatus.IN_PROGRESS
+            : PolicyAnalysisStatus.NOT_STARTED,
+          analysisRequestedAt: analyze ? new Date() : null,
           isActive: status !== PolicyStatus.ARCHIVED,
         },
         include: policyInclude,
       });
 
-      const policy = await this.persistPolicyAnalysis(createdPolicy.id, createdBy);
+      const policy = analyze
+        ? await this.persistPolicyAnalysis(createdPolicy.id, createdBy)
+        : createdPolicy;
 
       return {
         data: this.toPolicyResponse(policy),
@@ -292,6 +387,8 @@ export class PoliciesService {
       isActive: status !== PolicyStatus.ARCHIVED,
     };
 
+    const analyze = file ? await this.isAiPolicyAnalysisEnabled() : false;
+
     if (file) {
       const uploaded = await this.storage.uploadPolicyFile(file);
       const extractedContent =
@@ -301,11 +398,13 @@ export class PoliciesService {
       data.filePath = uploaded.filePath;
       data.fileType = file.mimetype;
       data.content = extractedContent;
-      data.analysisStatus = PolicyAnalysisStatus.IN_PROGRESS;
+      data.analysisStatus = analyze
+        ? PolicyAnalysisStatus.IN_PROGRESS
+        : PolicyAnalysisStatus.NOT_STARTED;
       data.analysisProvider = null;
       data.analysisModel = null;
       data.analysisError = null;
-      data.analysisRequestedAt = new Date();
+      data.analysisRequestedAt = analyze ? new Date() : null;
       data.analysisCompletedAt = null;
     }
 
@@ -316,7 +415,7 @@ export class PoliciesService {
         include: policyInclude,
       });
 
-      if (file) {
+      if (file && analyze) {
         const analyzed = await this.persistPolicyAnalysis(
           updatedPolicy.id,
           updatedBy,
@@ -425,6 +524,12 @@ export class PoliciesService {
   }
 
   async reanalyzePolicy(id: string, body: Record<string, unknown>) {
+    if (!(await this.isAiPolicyAnalysisEnabled())) {
+      throw new BadRequestException(
+        'AI policy analysis is disabled in System Settings.',
+      );
+    }
+
     const requestedBy =
       this.normalizeOptionalString(body.requestedBy) ?? 'John Dela Cruz';
 
@@ -581,11 +686,24 @@ export class PoliciesService {
     return candidates.find((candidate) => fs.existsSync(candidate)) ?? null;
   }
 
+  private async isAiPolicyAnalysisEnabled() {
+    const settings = await this.organizationSettings.getSystemSettings();
+    return settings.aiPolicyAnalysis;
+  }
+
   private async persistPolicyAnalysis(
     policyId: string,
     requestedBy: string,
     refreshRequestedAt = false,
   ) {
+    if (!(await this.isAiPolicyAnalysisEnabled())) {
+      const foundPolicy = await this.findPolicyById(policyId);
+      if (!foundPolicy) {
+        throw new NotFoundException(`Policy ${policyId} was not found.`);
+      }
+      return foundPolicy;
+    }
+
     const foundPolicy = await this.findPolicyById(policyId);
 
     if (!foundPolicy) {
@@ -731,4 +849,111 @@ export class PoliciesService {
 
     throw error;
   }
+}
+
+function titleFromFileName(fileName: string) {
+  const baseName = fileName.replace(/\.[^.]+$/, '');
+  const cleaned = baseName
+    .replace(/\bv?\d+(?:\.\d+)*\b/gi, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || 'Untitled Policy';
+}
+
+function versionFromFileName(fileName: string) {
+  const match = fileName.match(/\bv?(\d+(?:\.\d+)*)\b/i);
+  return match?.[1] ?? null;
+}
+
+function headingFromText(text: string | null) {
+  if (!text) {
+    return null;
+  }
+
+  const lines = text
+    .split(/\n|(?<=[.!?])\s+/)
+    .map((line) => line.trim().replace(/[.]+$/, ''))
+    .filter((line) => line.length >= 8 && line.length <= 90 && /[A-Za-z]/.test(line));
+
+  const heading = lines.find(
+    (line) =>
+      /policy|procedure|guideline|manual|standard/i.test(line) &&
+      !/^(page|table of contents|confidential)/i.test(line),
+  );
+  return heading ?? lines[0] ?? null;
+}
+
+function descriptionFromText(text: string | null) {
+  if (!text) {
+    return '';
+  }
+
+  const sentences = text
+    .replace(/\s+/g, ' ')
+    .split(/(?<=[.!?])\s+/)
+    .map((sentence) => sentence.trim())
+    .filter((sentence) => sentence.length > 40);
+
+  return sentences.slice(0, 2).join(' ').slice(0, 500);
+}
+
+function keywordsFromText(text: string | null) {
+  if (!text) {
+    return [];
+  }
+
+  const stop = new Set([
+    'the', 'and', 'for', 'that', 'with', 'this', 'from', 'are', 'was', 'were',
+    'will', 'shall', 'must', 'have', 'has', 'been', 'not', 'any', 'all', 'may',
+    'can', 'into', 'their', 'they', 'them', 'our', 'its', 'also', 'such',
+    'including', 'under', 'over', 'each', 'other', 'than', 'when', 'where',
+    'which', 'who', 'what', 'how', 'should', 'would', 'could', 'policy',
+    'document', 'section', 'page',
+  ]);
+
+  const counts = new Map<string, number>();
+  for (const raw of text.toLowerCase().match(/[a-z][a-z-]{3,24}/g) ?? []) {
+    if (stop.has(raw)) continue;
+    counts.set(raw, (counts.get(raw) ?? 0) + 1);
+  }
+
+  return [...counts.entries()]
+    .sort((left, right) => right[1] - left[1])
+    .slice(0, 8)
+    .map(([word]) => word.replace(/^\w/, (letter) => letter.toUpperCase()));
+}
+
+function matchLabel(haystack: string | null, labels: string[]) {
+  if (!haystack) {
+    return null;
+  }
+  const lower = haystack.toLowerCase();
+  return labels.find((label) => lower.includes(label.toLowerCase())) ?? null;
+}
+
+function typeFromText(haystack: string) {
+  const lower = haystack.toLowerCase();
+  if (lower.includes('procedure')) return PolicyDocumentType.PROCEDURE;
+  if (lower.includes('guideline')) return PolicyDocumentType.GUIDELINE;
+  return PolicyDocumentType.POLICY;
+}
+
+function detectLanguage(text: string | null) {
+  if (!text) {
+    return 'English';
+  }
+  const letters = text.replace(/[^A-Za-zÀ-ÿ]/g, '');
+  if (letters.length < 20) {
+    return 'English';
+  }
+  const ascii = letters.replace(/[^A-Za-z]/g, '').length;
+  return ascii / letters.length > 0.85 ? 'English' : 'Undetermined';
+}
+
+function toDateInputValue(date: Date) {
+  const year = date.getFullYear();
+  const month = `${date.getMonth() + 1}`.padStart(2, '0');
+  const day = `${date.getDate()}`.padStart(2, '0');
+  return `${year}-${month}-${day}`;
 }

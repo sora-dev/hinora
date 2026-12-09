@@ -34,8 +34,6 @@ export function normalizeOrganizationSettings(
   value: Partial<OrganizationSettings> | null | undefined,
 ): OrganizationSettings {
   return {
-    ...defaultOrganizationSettings,
-    ...value,
     organizationName:
       typeof value?.organizationName === "string" && value.organizationName.trim()
         ? value.organizationName
@@ -53,6 +51,30 @@ export function normalizeOrganizationSettings(
         ? value.organizationPhone
         : defaultOrganizationSettings.organizationPhone,
     logoUrl: value?.logoUrl === undefined ? defaultOrganizationSettings.logoUrl : value.logoUrl,
+    timeZone:
+      typeof value?.timeZone === "string" && value.timeZone.trim()
+        ? value.timeZone
+        : defaultOrganizationSettings.timeZone,
+    dateFormat:
+      typeof value?.dateFormat === "string" && value.dateFormat.trim()
+        ? value.dateFormat
+        : defaultOrganizationSettings.dateFormat,
+    timeFormat:
+      typeof value?.timeFormat === "string" && value.timeFormat.trim()
+        ? value.timeFormat
+        : defaultOrganizationSettings.timeFormat,
+    language:
+      typeof value?.language === "string" && value.language.trim()
+        ? value.language
+        : defaultOrganizationSettings.language,
+    landingPage:
+      typeof value?.landingPage === "string" && value.landingPage.trim()
+        ? value.landingPage
+        : defaultOrganizationSettings.landingPage,
+    policyVisibility:
+      typeof value?.policyVisibility === "string" && value.policyVisibility.trim()
+        ? value.policyVisibility
+        : defaultOrganizationSettings.policyVisibility,
   };
 }
 

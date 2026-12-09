@@ -7,6 +7,7 @@ import {
   UserActivityStatus,
 } from '@prisma/client';
 import type { Request } from 'express';
+import { OrganizationSettingsService } from '../organization-settings/organization-settings.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { describeAuditEvent, shouldSkipAudit } from './audit.mapper';
 
@@ -35,7 +36,10 @@ export class AuditService implements OnModuleInit {
   private readonly logger = new Logger(AuditService.name);
   private backfillStarted = false;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly organizationSettings: OrganizationSettingsService,
+  ) {}
 
   async onModuleInit() {
     void this.backfillFromUserActivity();
@@ -91,12 +95,13 @@ export class AuditService implements OnModuleInit {
 
   async list(query: Record<string, string | undefined>) {
     await this.backfillFromUserActivity();
+    const cutoff = await this.applyRetentionCutoff();
 
     const page = this.parsePositiveInt(query.page, 1);
     const pageSize = Math.min(this.parsePositiveInt(query.pageSize, 10), 100);
     const exportAll = query.export === '1' || query.export === 'true';
-    const where = this.buildWhere(query);
-    const statsWhere = this.buildWhere({ ...query, search: undefined });
+    const where = this.buildWhere(query, cutoff);
+    const statsWhere = this.buildWhere({ ...query, search: undefined }, cutoff);
 
     const [rows, total, successCount, failedCount, uniqueUsers, filterUsers, filterModules, filterTypes] =
       await Promise.all([
@@ -350,7 +355,28 @@ export class AuditService implements OnModuleInit {
     };
   }
 
-  private buildWhere(query: Record<string, string | undefined>): Prisma.AuditLogWhereInput {
+  private async applyRetentionCutoff() {
+    const settings = await this.organizationSettings.getSystemSettings();
+    const months = Number.parseInt(settings.auditLogRetention, 10) || 24;
+    const cutoff = new Date();
+    cutoff.setMonth(cutoff.getMonth() - months);
+
+    try {
+      await this.prisma.auditLog.deleteMany({
+        where: { createdAt: { lt: cutoff } },
+      });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      this.logger.warn(`Unable to prune audit logs outside retention: ${message}`);
+    }
+
+    return cutoff;
+  }
+
+  private buildWhere(
+    query: Record<string, string | undefined>,
+    cutoff?: Date,
+  ): Prisma.AuditLogWhereInput {
     const from = this.parseDate(query.from, false);
     const to = this.parseDate(query.to, true);
     const action = this.parseAction(query.action);
@@ -361,13 +387,15 @@ export class AuditService implements OnModuleInit {
     const resourceType = this.readString(query.resourceType);
     const resource = this.readString(query.resource);
     const ipAddress = this.readString(query.ipAddress);
+    const gte =
+      from && cutoff ? (from > cutoff ? from : cutoff) : (from ?? cutoff);
 
     return {
       AND: [
-        from || to
+        gte || to
           ? {
               createdAt: {
-                ...(from ? { gte: from } : {}),
+                ...(gte ? { gte } : {}),
                 ...(to ? { lte: to } : {}),
               },
             }

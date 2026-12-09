@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import Image from "next/image";
+import Link from "next/link";
 import type { LucideIcon } from "lucide-react";
 import { Menu } from "lucide-react";
 import NotificationBell from "../inbox/notification-bell";
@@ -7,34 +7,10 @@ import { ThemeToggle } from "../theme/theme-toggle";
 import GlobalCommandBar from "./global-command-bar";
 import SessionProfileDropdown from "./session-profile-dropdown";
 
+export { BrandLockup } from "./brand-lockup";
+
 function cx(...classes: Array<string | false | null | undefined>) {
   return classes.filter(Boolean).join(" ");
-}
-
-type BrandLockupProps = {
-  paddingClassName?: string;
-  subtitleClassName?: string;
-};
-
-export function BrandLockup({
-  paddingClassName = "px-2 pb-6",
-  subtitleClassName = "text-white/70",
-}: BrandLockupProps) {
-  return (
-    <div className={cx("flex items-center gap-3", paddingClassName)}>
-      <div className="relative h-12 w-[158px]">
-        <Image
-          src="/branding/hinora-logo-white.png"
-          alt="Hinora AI Policy Library"
-          fill
-          sizes="158px"
-          className="object-contain object-left"
-          priority
-        />
-      </div>
-      <span className={cx("sr-only", subtitleClassName)}>Hinora AI Policy Library</span>
-    </div>
-  );
 }
 
 type DashboardTopbarProps = {
@@ -117,6 +93,8 @@ export function DashboardTopbar({
 type DashboardPanelProps = {
   title: string;
   action?: string;
+  /** In-app path for the header action. */
+  href?: string;
   /** Renders the action as a button instead of a link. */
   onAction?: () => void;
   children: ReactNode;
@@ -126,6 +104,7 @@ type DashboardPanelProps = {
 export function DashboardPanel({
   title,
   action,
+  href,
   onAction,
   children,
   className,
@@ -145,6 +124,10 @@ export function DashboardPanel({
           <button type="button" onClick={onAction} className={actionClassName}>
             {action}
           </button>
+        ) : action && href ? (
+          <Link href={href} className={actionClassName}>
+            {action}
+          </Link>
         ) : action ? (
           <a href="#" className={actionClassName}>
             {action}

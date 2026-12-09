@@ -6,6 +6,7 @@ import { ArrowRight, Hammer, Sparkles } from "lucide-react";
 import DashboardShell from "./dashboard-shell";
 import { ModuleGuide } from "./module-guide";
 import { getAskHinoraHref, getNavSections, isNavItemActive, type NavVariant } from "./navigation";
+import { useHinoraAiAssistantEnabled } from "../../lib/system-settings";
 
 type ComingSoonProps = {
   variant: NavVariant;
@@ -14,6 +15,7 @@ type ComingSoonProps = {
 
 export default function ComingSoon({ variant, description }: ComingSoonProps) {
   const pathname = usePathname();
+  const assistantEnabled = useHinoraAiAssistantEnabled();
 
   const activeItem = getNavSections(variant)
     .flatMap((section) => section.items)
@@ -51,13 +53,15 @@ export default function ComingSoon({ variant, description }: ComingSoonProps) {
               <span>Back to Dashboard</span>
               <ArrowRight className="h-4 w-4" />
             </Link>
-            <Link
-              href={getAskHinoraHref(variant)}
-              className="inline-flex h-11 items-center gap-2 rounded-xl bg-[var(--color-nav-active)] px-4 text-sm font-semibold text-white transition hover:brightness-110"
-            >
-              <Sparkles className="h-4 w-4" />
-              <span>Ask Hinora AI</span>
-            </Link>
+            {assistantEnabled ? (
+              <Link
+                href={getAskHinoraHref(variant)}
+                className="inline-flex h-11 items-center gap-2 rounded-xl bg-[var(--color-nav-active)] px-4 text-sm font-semibold text-white transition hover:brightness-110"
+              >
+                <Sparkles className="h-4 w-4" />
+                <span>Ask Hinora AI</span>
+              </Link>
+            ) : null}
           </div>
         </div>
 

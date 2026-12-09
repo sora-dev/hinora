@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   CalendarDays,
   Check,
@@ -20,14 +20,19 @@ import {
 } from "lucide-react";
 import BackupExportPanel from "./settings-backup-export";
 import BackupHistoryPanel, {
-  createInitialBackups,
-  createManualBackup,
   type BackupRecord,
   type BackupType,
 } from "./settings-backup-history";
 import BackupRestorePanel from "./settings-backup-restore";
 import BackupRetentionPanel from "./settings-backup-retention";
 import BackupSchedulePanel from "./settings-backup-schedule";
+import {
+  downloadBackup,
+  fetchBackupOverview,
+  fetchBackups,
+  runBackupNow as createPersistedBackup,
+  type BackupOverview,
+} from "../../lib/backup-recovery";
 
 type BackupSubTab =
   | "overview"
@@ -41,17 +46,6 @@ type ScheduleSettings = {
   frequency: string;
   time: string;
   timezone: string;
-  backupType: string;
-  includeDatabase: boolean;
-  includeFiles: boolean;
-  includeConfig: boolean;
-};
-
-type StorageSettings = {
-  primary: string;
-  primaryRegion: string;
-  secondary: string;
-  secondaryRegion: string;
 };
 
 const subTabs: Array<{ id: BackupSubTab; label: string }> = [
@@ -62,8 +56,6 @@ const subTabs: Array<{ id: BackupSubTab; label: string }> = [
   { id: "retention", label: "Retention Policy" },
   { id: "export", label: "Export Data" },
 ];
-
-const initialBackups = createInitialBackups();
 
 const tabDescriptions: Record<BackupSubTab, string> = {
   overview:
@@ -79,23 +71,13 @@ const defaultSchedule: ScheduleSettings = {
   frequency: "daily",
   time: "02:00",
   timezone: "asia-manila",
-  backupType: "full-incremental",
-  includeDatabase: true,
-  includeFiles: true,
-  includeConfig: true,
-};
-
-const defaultStorage: StorageSettings = {
-  primary: "supabase",
-  primaryRegion: "singapore",
-  secondary: "s3",
-  secondaryRegion: "ap-southeast-1",
 };
 
 const frequencyOptions = [
   { value: "hourly", label: "Hourly" },
   { value: "daily", label: "Daily" },
   { value: "weekly", label: "Weekly" },
+  { value: "monthly", label: "Monthly" },
 ];
 
 const timeOptions = [
@@ -109,12 +91,6 @@ const timezoneOptions = [
   { value: "asia-manila", label: "(UTC+08:00) Asia/Manila" },
   { value: "utc", label: "(UTC+00:00) UTC" },
   { value: "asia-singapore", label: "(UTC+08:00) Asia/Singapore" },
-];
-
-const backupTypeOptions = [
-  { value: "full", label: "Full only" },
-  { value: "incremental", label: "Incremental only" },
-  { value: "full-incremental", label: "Full + Incremental" },
 ];
 
 function cx(...classes: Array<string | false | null | undefined>) {
@@ -174,10 +150,12 @@ function BackupTable({
   records,
   onLoadMore,
   canLoadMore,
+  onBanner,
 }: {
   records: BackupRecord[];
   onLoadMore?: () => void;
   canLoadMore?: boolean;
+  onBanner: (message: string) => void;
 }) {
   return (
     <div className="overflow-x-auto">
@@ -262,6 +240,14 @@ function BackupTable({
                 <div className="flex items-center justify-end gap-1">
                   <button
                     type="button"
+                    onClick={async () => {
+                      try {
+                        await downloadBackup(backup.id);
+                        onBanner(`Download started for ${backup.name}.`);
+                      } catch (error) {
+                        onBanner(error instanceof Error ? error.message : "Unable to download backup.");
+                      }
+                    }}
                     className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-50 hover:text-slate-700"
                     aria-label={`Download ${backup.name}`}
                   >
@@ -297,30 +283,83 @@ function BackupTable({
 
 export default function SettingsBackupTab() {
   const [subTab, setSubTab] = useState<BackupSubTab>("overview");
-  const [banner, setBanner] = useState<string | null>("Backup & recovery settings saved successfully.");
-  const [backups, setBackups] = useState(initialBackups);
+  const [banner, setBanner] = useState<string | null>(null);
+  const [bannerError, setBannerError] = useState(false);
+  const [backups, setBackups] = useState<BackupRecord[]>([]);
+  const [overview, setOverview] = useState<BackupOverview | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
   const [loadedMore, setLoadedMore] = useState(false);
   const [schedule, setSchedule] = useState(defaultSchedule);
-  const [storage, setStorage] = useState(defaultStorage);
   const [isRunningBackup, setIsRunningBackup] = useState(false);
 
-  const includeLabel = useMemo(() => {
-    const parts = [
-      schedule.includeDatabase ? "Database" : null,
-      schedule.includeFiles ? "Files" : null,
-      schedule.includeConfig ? "Configurations" : null,
-    ].filter(Boolean);
-    return parts.join(", ") || "None selected";
-  }, [schedule]);
+  const recentStatus = useMemo(() => {
+    const recent = backups.slice(0, 7);
+    if (recent.length === 0) {
+      return "No backups yet. Run a backup to protect your data.";
+    }
+    const failed = recent.filter((item) => item.status === "Failed").length;
+    if (failed > 0) {
+      return `${failed} of your last ${recent.length} backups failed. Review Backup History.`;
+    }
+    return `Your last ${recent.length} backup${recent.length === 1 ? " was" : "s were"} successful. Keep your retention policy up to date.`;
+  }, [backups]);
 
-  function runBackupNow() {
+  const nextRunMeta = useMemo(() => {
+    const next = overview?.nextScheduledBackup?.nextRunValue;
+    if (!next) return undefined;
+    const ms = new Date(next).getTime() - Date.now();
+    if (Number.isNaN(ms)) return undefined;
+    if (ms <= 0) return "due now";
+    const hours = Math.floor(ms / 3_600_000);
+    const minutes = Math.floor((ms % 3_600_000) / 60_000);
+    return `in ${hours}h ${minutes}m`;
+  }, [overview]);
+
+  function notify(message: string) {
+    setBanner(message);
+    setBannerError(/unable|failed|not found|required|invalid|error/i.test(message));
+  }
+
+  useEffect(() => {
+    let active = true;
+    setIsLoading(true);
+    Promise.all([fetchBackups(), fetchBackupOverview()])
+      .then(([records, summary]) => {
+        if (!active) return;
+        setBackups(records);
+        setOverview(summary);
+        if (summary.nextScheduledBackup) {
+          const next = summary.nextScheduledBackup;
+          setSchedule({
+            frequency: next.frequency,
+            time: next.time,
+            timezone: "asia-manila",
+          });
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) notify(error instanceof Error ? error.message : "Unable to load backups.");
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function runBackupNow() {
     setIsRunningBackup(true);
-    window.setTimeout(() => {
-      const next = createManualBackup();
+    try {
+      const next = await createPersistedBackup();
       setBackups((current) => [next, ...current]);
+      setOverview(await fetchBackupOverview());
+      notify("Manual backup completed successfully.");
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Unable to run backup.");
+    } finally {
       setIsRunningBackup(false);
-      setBanner("Manual backup completed successfully.");
-    }, 700);
+    }
   }
 
   return (
@@ -331,7 +370,12 @@ export default function SettingsBackupTab() {
       </div>
 
       {banner ? (
-        <div className="flex items-start justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-[var(--color-success)]">
+        <div className={cx(
+          "flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-sm font-medium",
+          bannerError
+            ? "border-red-200 bg-red-50 text-red-700"
+            : "border-emerald-200 bg-emerald-50 text-[var(--color-success)]",
+        )}>
           <span className="inline-flex items-center gap-2">
             <Check className="h-4 w-4 shrink-0" />
             {banner}
@@ -375,37 +419,46 @@ export default function SettingsBackupTab() {
 
       {subTab === "overview" ? (
         <>
+          {isLoading ? (
+            <div className="rounded-xl border border-slate-200 bg-white px-4 py-8 text-center text-sm text-slate-500">
+              Loading backup data...
+            </div>
+          ) : null}
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
             <SummaryCard
               Icon={ShieldCheck}
               iconClassName="bg-emerald-50 text-[var(--color-success)]"
               title="Backup Status"
-              value="Healthy"
-              valueClassName="text-[var(--color-success)]"
-              detail="All systems are backed up successfully."
+              value={overview?.lastSuccessfulBackup ? "Healthy" : "Not backed up"}
+              valueClassName={overview?.lastSuccessfulBackup ? "text-[var(--color-success)]" : "text-amber-600"}
+              detail={
+                overview?.lastSuccessfulBackup
+                  ? "The latest database backup completed successfully."
+                  : "Run the first backup to protect your data."
+              }
             />
             <SummaryCard
               Icon={Database}
               iconClassName="bg-violet-50 text-violet-600"
               title="Last Successful Backup"
-              value="May 13, 2026 02:00 AM"
-              detail="Daily backup completed"
-              meta="Size: 2.45 GB"
+              value={overview?.lastSuccessfulBackup?.dateLabel ?? "No backup yet"}
+              detail={overview?.lastSuccessfulBackup?.name ?? "No successful backups"}
+              meta={overview?.lastSuccessfulBackup ? `Size: ${overview.lastSuccessfulBackup.size}` : undefined}
             />
             <SummaryCard
               Icon={CalendarDays}
               iconClassName="bg-blue-50 text-[var(--color-active-menu)]"
               title="Next Scheduled Backup"
-              value="May 14, 2026 02:00 AM"
-              detail="Daily backup schedule"
-              meta="in 10h 32m"
+              value={overview?.nextScheduledBackup?.nextRun ?? "Not scheduled"}
+              detail={overview?.nextScheduledBackup?.name ?? "Create or enable a schedule"}
+              meta={nextRunMeta}
             />
             <SummaryCard
               Icon={Clock3}
               iconClassName="bg-amber-50 text-amber-600"
               title="Restore Points"
-              value="28"
-              detail="Available restore points (30 days retention)"
+              value={String(overview?.restorePoints ?? 0)}
+              detail={`Available restore points (${overview?.activeRetentionPolicy?.keepLast ?? 30} backup retention)`}
             />
           </div>
 
@@ -423,8 +476,9 @@ export default function SettingsBackupTab() {
               </div>
               <BackupTable
                 records={backups.filter((backup) => backup.status === "Success").slice(0, loadedMore ? 7 : 5)}
-                canLoadMore={!loadedMore}
+                canLoadMore={!loadedMore && backups.filter((backup) => backup.status === "Success").length > 5}
                 onLoadMore={() => setLoadedMore(true)}
+                onBanner={notify}
               />
             </section>
 
@@ -450,12 +504,9 @@ export default function SettingsBackupTab() {
                     ["Frequency", frequencyOptions.find((item) => item.value === schedule.frequency)?.label],
                     ["Time", timeOptions.find((item) => item.value === schedule.time)?.label],
                     ["Timezone", timezoneOptions.find((item) => item.value === schedule.timezone)?.label],
-                    [
-                      "Backup Type",
-                      backupTypeOptions.find((item) => item.value === schedule.backupType)?.label,
-                    ],
-                    ["Include", includeLabel],
-                    ["Next Run", "May 14, 2026 02:00 AM"],
+                    ["Backup Type", "Full Backup"],
+                    ["Scope", "Entire database"],
+                    ["Next Run", overview?.nextScheduledBackup?.nextRun ?? "Not scheduled"],
                   ].map(([label, value]) => (
                     <div key={label} className="flex items-start justify-between gap-3">
                       <dt className="text-slate-500">{label}</dt>
@@ -485,22 +536,22 @@ export default function SettingsBackupTab() {
                   <div>
                     <dt className="text-slate-500">Primary Storage</dt>
                     <dd className="mt-1 flex items-center justify-between gap-3 font-semibold text-slate-800">
-                      <span>Supabase Storage</span>
+                      <span>Hinora Database</span>
                       <span className="inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-bold text-[var(--color-success)]">
                         Connected
                       </span>
                     </dd>
-                    <dd className="mt-0.5 text-xs text-slate-400">Singapore (southeast-1)</dd>
+                    <dd className="mt-0.5 text-xs text-slate-400">Primary database region</dd>
                   </div>
                   <div>
                     <dt className="text-slate-500">Secondary Storage (Optional)</dt>
                     <dd className="mt-1 flex items-center justify-between gap-3 font-semibold text-slate-800">
-                      <span>AWS S3</span>
-                      <span className="inline-flex rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-bold text-[var(--color-success)]">
-                        Connected
+                      <span>External Object Storage</span>
+                      <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-500">
+                        Not configured
                       </span>
                     </dd>
-                    <dd className="mt-0.5 text-xs text-slate-400">Asia Pacific (ap-southeast-1)</dd>
+                    <dd className="mt-0.5 text-xs text-slate-400">Backups are stored securely in the database</dd>
                   </div>
                 </dl>
               </section>
@@ -511,7 +562,7 @@ export default function SettingsBackupTab() {
             <div className="flex items-start gap-2.5 rounded-xl border border-blue-100 bg-blue-50 px-3.5 py-3 text-sm text-[var(--color-active-menu)]">
               <Info className="mt-0.5 h-4 w-4 shrink-0" />
               <p>
-                Your last 7 backups were successful. Good job! Keep your retention policy up to date.
+                {recentStatus}
               </p>
             </div>
             <div className="flex flex-col gap-2 sm:flex-row">
@@ -543,17 +594,17 @@ export default function SettingsBackupTab() {
           onChangeBackups={setBackups}
           onRunBackupNow={runBackupNow}
           isRunningBackup={isRunningBackup}
-          onBanner={setBanner}
+          onBanner={notify}
         />
       ) : null}
 
-      {subTab === "restore" ? <BackupRestorePanel backups={backups} onBanner={setBanner} /> : null}
+      {subTab === "restore" ? <BackupRestorePanel backups={backups} onBanner={notify} /> : null}
 
-      {subTab === "schedule" ? <BackupSchedulePanel onBanner={setBanner} /> : null}
+      {subTab === "schedule" ? <BackupSchedulePanel onBanner={notify} /> : null}
 
-      {subTab === "retention" ? <BackupRetentionPanel onBanner={setBanner} /> : null}
+      {subTab === "retention" ? <BackupRetentionPanel onBanner={notify} /> : null}
 
-      {subTab === "export" ? <BackupExportPanel onBanner={setBanner} /> : null}
+      {subTab === "export" ? <BackupExportPanel onBanner={notify} /> : null}
     </div>
   );
 }

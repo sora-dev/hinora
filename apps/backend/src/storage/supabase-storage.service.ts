@@ -102,6 +102,22 @@ export class SupabaseStorageService implements OnModuleInit {
     return Buffer.from(arrayBuffer);
   }
 
+  async restoreFile(filePath: string, buffer: Buffer, contentType: string) {
+    const client = this.getClient();
+    const objectKey = this.toObjectKey(filePath);
+    const { error } = await client.storage
+      .from(POLICY_STORAGE_BUCKET)
+      .upload(objectKey, buffer, {
+        contentType: contentType || 'application/octet-stream',
+        upsert: true,
+      });
+    if (error) {
+      throw new ServiceUnavailableException(
+        `Unable to restore policy file: ${error.message}`,
+      );
+    }
+  }
+
   isStorageFilePath(filePath: string) {
     return filePath.startsWith('storage:');
   }

@@ -19,6 +19,31 @@ export class AuthController {
     return this.authService.login(body, this.toRequestMeta(request));
   }
 
+  @Post('mfa/verify')
+  verifyMfa(@Body() body: Record<string, unknown>, @Req() request: Request) {
+    return this.authService.verifyEmailOtp(body, this.toRequestMeta(request));
+  }
+
+  @Post('mfa/resend')
+  resendMfa(@Body() body: Record<string, unknown>) {
+    return this.authService.resendEmailOtp(body);
+  }
+
+  @Post('mfa/email/enroll')
+  enrollEmailMfa(@Body() body: Record<string, unknown>) {
+    return this.authService.enrollEmailMfa(body);
+  }
+
+  @Post('mfa/email/confirm')
+  confirmEmailMfa(@Body() body: Record<string, unknown>) {
+    return this.authService.confirmEmailMfa(body);
+  }
+
+  @Post('mfa/email/disable')
+  disableEmailMfa(@Body() body: Record<string, unknown>) {
+    return this.authService.disableEmailMfa(body);
+  }
+
   @Get('activity')
   listActivity(@Query() query: Record<string, string | undefined>) {
     return this.authService.listActivity(query);

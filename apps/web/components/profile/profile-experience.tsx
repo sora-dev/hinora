@@ -1,16 +1,15 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   Activity,
   ArrowRight,
-  CalendarDays,
   Camera,
   Check,
   CheckCircle2,
   ChevronRight,
   Circle,
-  Clock3,
   Eye,
   EyeOff,
   Fingerprint,
@@ -19,7 +18,6 @@ import {
   Info,
   KeyRound,
   Laptop,
-  LayoutDashboard,
   Lock,
   LogOut,
   Mail,
@@ -27,10 +25,10 @@ import {
   Monitor,
   MonitorSmartphone,
   Moon,
+  PanelLeft,
   Palette,
   Pencil,
   Phone,
-  Plus,
   RotateCcw,
   Shield,
   ShieldAlert,
@@ -63,15 +61,19 @@ import {
   uploadProfileAvatar,
 } from "../../lib/profile-avatar";
 import {
+  accentSwatch,
   applyDisplayPreferences,
   defaultProfilePreferences as defaultPreferences,
+  isLightSwatch,
   loadProfilePreferences,
   parseProfilePreferences,
   persistProfilePreferences,
   profilePrimaryColors as primaryColors,
   saveProfilePreferences,
+  type SidebarStyle,
 } from "../../lib/profile-preferences";
 import { useTheme } from "../theme/theme-provider";
+import { fetchSecuritySettings, type MfaPolicy } from "../../lib/security-settings";
 
 type ProfileTab =
   | "personal"
@@ -79,6 +81,18 @@ type ProfileTab =
   | "devices"
   | "preferences"
   | "activity";
+
+const profileTabs: ProfileTab[] = [
+  "personal",
+  "security",
+  "devices",
+  "preferences",
+  "activity",
+];
+
+function parseProfileTab(value: string | null): ProfileTab {
+  return profileTabs.includes(value as ProfileTab) ? (value as ProfileTab) : "personal";
+}
 
 type SessionRecord = {
   id: string;
@@ -174,27 +188,32 @@ const staySecureTips: Array<{ title: string; Icon: LucideIcon }> = [
 
 type ThemeOption = "light" | "dark" | "system";
 
-const themeOptions: Array<{ id: ThemeOption; label: string; Icon: LucideIcon }> = [
-  { id: "light", label: "Light", Icon: Sun },
-  { id: "dark", label: "Dark", Icon: Moon },
-  { id: "system", label: "System", Icon: Monitor },
+const themeOptions: Array<{
+  id: ThemeOption;
+  label: string;
+  hint: string;
+  Icon: LucideIcon;
+}> = [
+  { id: "light", label: "Light", hint: "Bright and clean", Icon: Sun },
+  { id: "dark", label: "Dark", hint: "Easier on the eyes", Icon: Moon },
+  { id: "system", label: "System", hint: "Match your device", Icon: Monitor },
 ];
 
-const preferenceTips = [
+const employeePreferenceTips = [
   {
     title: "Customize your experience",
     description: "Theme and color settings apply across Hinora once saved.",
     Icon: Palette,
   },
   {
-    title: "Language settings",
-    description: "Choose the language used for labels, dates, and system text.",
-    Icon: Globe2,
-  },
-  {
     title: "Dark mode",
     description: "Dark theme can reduce eye strain in low-light environments.",
     Icon: Moon,
+  },
+  {
+    title: "Reading comfort",
+    description: "Use compact mode and reduce motion if you want a simpler, denser screen.",
+    Icon: Type,
   },
 ];
 
@@ -271,6 +290,7 @@ type ProfileUser = {
   updatedAt?: string;
   avatarUrl?: string | null;
   preferences?: unknown;
+  mfaEmailEnabled?: boolean;
 };
 
 const SESSION_STORAGE_KEY = "hinora_session";
@@ -347,34 +367,61 @@ function PasswordField({
   );
 }
 
-function PreferenceSelect({
-  label,
-  value,
-  options,
-  onChange,
-  Icon,
+function ThemePreview({
+  option,
+  selected,
 }: {
-  label: string;
-  value: string;
-  options: string[];
-  onChange: (value: string) => void;
-  Icon?: LucideIcon;
+  option: (typeof themeOptions)[number];
+  selected: boolean;
 }) {
+  const Icon = option.Icon;
   return (
-    <label className="block">
-      <span className="mb-1.5 block text-xs font-bold text-slate-500">{label}</span>
-      <DropdownSelect
-        value={value}
-        onChange={(next) => {
-          if (next) onChange(next);
-        }}
-        options={options.map((option) => ({ value: option, label: option }))}
-        allowClear={false}
-        leadingIcon={Icon}
-        placeholder={label}
-        aria-label={label}
-      />
-    </label>
+    <span
+      className={cx(
+        "block overflow-hidden rounded-2xl border bg-white text-left transition",
+        selected
+          ? "border-[var(--color-active-menu)] ring-4 ring-blue-100"
+          : "border-slate-200 hover:border-slate-300",
+      )}
+    >
+      <span className="block h-[72px] overflow-hidden p-2">
+        {option.id === "light" ? (
+          <span className="flex h-full overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
+            <span className="w-8 bg-slate-900" />
+            <span className="flex flex-1 flex-col gap-1.5 p-2">
+              <span className="h-1.5 w-10 rounded bg-slate-300" />
+              <span className="h-1.5 w-16 rounded bg-slate-200" />
+            </span>
+          </span>
+        ) : null}
+        {option.id === "dark" ? (
+          <span className="flex h-full flex-col justify-center gap-1.5 rounded-xl bg-[#0b1220] px-3">
+            <span className="h-1.5 w-14 rounded bg-slate-500" />
+            <span className="h-1.5 w-20 rounded bg-slate-700" />
+          </span>
+        ) : null}
+        {option.id === "system" ? (
+          <span className="relative flex h-full overflow-hidden rounded-xl bg-[#0b1220]">
+            <span className="w-8 bg-[#1d4ed8]" />
+            <span
+              className="absolute inset-y-0 right-0 w-1/2 bg-white"
+              style={{ clipPath: "polygon(28% 0, 100% 0, 100% 100%, 0 100%)" }}
+            />
+            <span className="relative z-[1] flex flex-1 flex-col justify-center gap-1.5 px-3">
+              <span className="h-1.5 w-10 rounded bg-slate-400" />
+              <span className="h-1.5 w-16 rounded bg-slate-600" />
+            </span>
+          </span>
+        ) : null}
+      </span>
+      <span className="flex items-start gap-2 px-3 pb-3 pt-1">
+        <Icon className="mt-0.5 h-4 w-4 text-slate-400" />
+        <span>
+          <span className="block text-sm font-bold text-slate-900">{option.label}</span>
+          <span className="block text-xs text-slate-500">{option.hint}</span>
+        </span>
+      </span>
+    </span>
   );
 }
 
@@ -395,7 +442,7 @@ function PreferenceToggle({
       role="switch"
       aria-checked={checked}
       onClick={() => onChange(!checked)}
-      className="flex w-full items-center justify-between gap-4 rounded-xl border border-slate-200 bg-slate-50/50 px-4 py-3.5 text-left transition hover:bg-slate-50"
+      className="flex w-full items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white px-4 py-4 text-left"
     >
       <span className="min-w-0">
         <span className="block text-sm font-bold text-slate-800">{label}</span>
@@ -429,12 +476,16 @@ function evaluatePassword(password: string) {
 
 export default function ProfileExperience({ variant }: ProfileExperienceProps) {
   const { theme, setTheme } = useTheme();
-  const [activeTab, setActiveTab] = useState<ProfileTab>("personal");
-  const [profileName, setProfileName] = useState("Juan Dela Cruz");
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const tabFromUrl = parseProfileTab(searchParams.get("tab"));
+  const [activeTab, setActiveTab] = useState<ProfileTab>(tabFromUrl);
+  const [profileName, setProfileName] = useState("");
   const [profileRole, setProfileRole] = useState(
     variant === "admin" ? "System Administrator" : "Employee",
   );
-  const [profileEmail, setProfileEmail] = useState("juan.delacruz@hinora.com");
+  const [profileEmail, setProfileEmail] = useState("");
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -473,6 +524,26 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
     phone: "",
   });
   const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const [mfaPolicy, setMfaPolicy] = useState<MfaPolicy>("optional");
+  const [mfaBusy, setMfaBusy] = useState(false);
+  const [mfaMessage, setMfaMessage] = useState<{ type: "success" | "error"; text: string } | null>(
+    null,
+  );
+  const [mfaToken, setMfaToken] = useState("");
+  const [mfaCode, setMfaCode] = useState("");
+  const [mfaDebug, setMfaDebug] = useState("");
+  const [mfaDisablePassword, setMfaDisablePassword] = useState("");
+  const [showMfaDisablePassword, setShowMfaDisablePassword] = useState(false);
+
+  useEffect(() => {
+    setActiveTab(tabFromUrl);
+  }, [tabFromUrl]);
+
+  function openTab(tab: ProfileTab) {
+    setActiveTab(tab);
+    const href = tab === "personal" ? pathname : `${pathname}?tab=${tab}`;
+    router.replace(href, { scroll: false });
+  }
 
   useEffect(() => {
     setPreferences((prev) => (prev.theme === theme ? prev : { ...prev, theme }));
@@ -484,6 +555,9 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
   ) => {
     setPreferences((prev) => {
       const next = { ...prev, [key]: value };
+      if (key === "primaryColor" && value !== "hinora") {
+        next.sidebarStyle = "light";
+      }
       applyDisplayPreferences(next);
       return next;
     });
@@ -604,6 +678,11 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
     }
 
     void loadProfile();
+    void fetchSecuritySettings()
+      .then((settings) => {
+        if (!cancelled) setMfaPolicy(settings.mfaPolicy);
+      })
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
@@ -733,15 +812,16 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
   }
 
   const nameParts = useMemo(() => {
-    const firstName = profileForm.firstName.trim() || profileName.trim().split(/\s+/)[0] || "Juan";
+    const firstName = profileForm.firstName.trim() || profileName.trim().split(/\s+/)[0] || "";
     const lastName =
       profileForm.lastName.trim() ||
       profileName.trim().split(/\s+/).slice(1).join(" ") ||
-      "Dela Cruz";
+      "";
+    const initials = `${firstName[0] ?? ""}${lastName[0] ?? ""}`.toUpperCase() || "U";
     return {
       firstName,
       lastName,
-      initials: `${firstName[0] ?? "J"}${lastName[0] ?? "D"}`.toUpperCase(),
+      initials,
     };
   }, [profileForm.firstName, profileForm.lastName, profileName]);
 
@@ -897,6 +977,119 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
     }
   }
 
+  async function startEmailMfa() {
+    const userId = getHinoraSession()?.userId?.trim() ?? profileUser?.id;
+    const apiBaseUrl = getApiBaseUrl();
+    if (!userId || !apiBaseUrl) {
+      setMfaMessage({ type: "error", text: "Sign in again to turn on email codes." });
+      return;
+    }
+    setMfaBusy(true);
+    setMfaMessage(null);
+    try {
+      const response = await fetch(`${apiBaseUrl}/auth/mfa/email/enroll`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId }),
+      });
+      const payload = (await response.json().catch(() => null)) as {
+        message?: string;
+        mfaToken?: string;
+        debugCode?: string;
+        mfaEmailEnabled?: boolean;
+      } | null;
+      if (!response.ok) {
+        throw new Error(payload?.message ?? "Unable to send a confirmation code.");
+      }
+      if (payload?.mfaEmailEnabled) {
+        setProfileUser((current) => (current ? { ...current, mfaEmailEnabled: true } : current));
+        setMfaMessage({ type: "success", text: "Email codes are already on." });
+        return;
+      }
+      setMfaToken(payload?.mfaToken ?? "");
+      setMfaDebug(payload?.debugCode ?? "");
+      setMfaCode("");
+      setMfaMessage({ type: "success", text: "We sent a confirmation code to your email." });
+    } catch (error: unknown) {
+      setMfaMessage({
+        type: "error",
+        text: error instanceof Error ? error.message : "Unable to send a confirmation code.",
+      });
+    } finally {
+      setMfaBusy(false);
+    }
+  }
+
+  async function confirmEmailMfa() {
+    const apiBaseUrl = getApiBaseUrl();
+    if (!apiBaseUrl) {
+      setMfaMessage({ type: "error", text: "API is not configured." });
+      return;
+    }
+    setMfaBusy(true);
+    setMfaMessage(null);
+    try {
+      const response = await fetch(`${apiBaseUrl}/auth/mfa/email/confirm`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mfaToken, code: mfaCode }),
+      });
+      const payload = (await response.json().catch(() => null)) as {
+        message?: string;
+        mfaEmailEnabled?: boolean;
+      } | null;
+      if (!response.ok) {
+        throw new Error(payload?.message ?? "Unable to confirm that code.");
+      }
+      setProfileUser((current) =>
+        current ? { ...current, mfaEmailEnabled: Boolean(payload?.mfaEmailEnabled) } : current,
+      );
+      setMfaToken("");
+      setMfaCode("");
+      setMfaDebug("");
+      setMfaMessage({ type: "success", text: "Email codes are on. You’ll need a code at the next sign-in." });
+    } catch (error: unknown) {
+      setMfaMessage({
+        type: "error",
+        text: error instanceof Error ? error.message : "Unable to confirm that code.",
+      });
+    } finally {
+      setMfaBusy(false);
+    }
+  }
+
+  async function disableEmailMfa() {
+    const userId = getHinoraSession()?.userId?.trim() ?? profileUser?.id;
+    const apiBaseUrl = getApiBaseUrl();
+    if (!userId || !apiBaseUrl) {
+      setMfaMessage({ type: "error", text: "Sign in again to turn off email codes." });
+      return;
+    }
+    setMfaBusy(true);
+    setMfaMessage(null);
+    try {
+      const response = await fetch(`${apiBaseUrl}/auth/mfa/email/disable`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId, password: mfaDisablePassword }),
+      });
+      const payload = (await response.json().catch(() => null)) as { message?: string } | null;
+      if (!response.ok) {
+        throw new Error(payload?.message ?? "Unable to turn off email codes.");
+      }
+      setProfileUser((current) => (current ? { ...current, mfaEmailEnabled: false } : current));
+      setMfaDisablePassword("");
+      setMfaMessage({ type: "success", text: "Email codes are off." });
+    } catch (error: unknown) {
+      setMfaMessage({
+        type: "error",
+        text: error instanceof Error ? error.message : "Unable to turn off email codes.",
+      });
+    } finally {
+      setMfaBusy(false);
+    }
+  }
+
   function handlePhotoSelected(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = "";
@@ -987,15 +1180,9 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
     }
   }
 
-  useEffect(() => {
-    if (!preferencesReady.current) {
-      return;
-    }
-    const timeout = window.setTimeout(() => {
-      void savePreferences(preferences, { silent: true });
-    }, 800);
-    return () => window.clearTimeout(timeout);
-  }, [preferences]);
+  const isPreferencesDirty =
+    Boolean(lastSavedPreferences.current) &&
+    JSON.stringify(preferences) !== lastSavedPreferences.current;
 
   const personalComplete = Boolean(
     profileForm.firstName.trim() &&
@@ -1014,11 +1201,14 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
   );
 
   const passwordRequirements = evaluatePassword(newPassword);
+  const mfaForced =
+    mfaPolicy === "all" || (mfaPolicy === "admins" && profileUser?.role === "ADMIN");
+  const mfaEnabled = Boolean(mfaForced || profileUser?.mfaEmailEnabled);
   const securityChecklist = [
     "Strong password",
-    "Multi-factor authentication enabled",
-    "Recovery email verified",
-    "Recovery phone verified",
+    mfaEnabled ? "Email sign-in codes enabled" : "Email sign-in codes off",
+    profileEmail ? "Account email on file" : "Account email missing",
+    profileForm.phone.trim() ? "Phone on file" : "Phone not set",
     "No active security alerts",
   ];
   const securityTips = [
@@ -1062,7 +1252,7 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setActiveTab(tab.id)}
+                  onClick={() => openTab(tab.id)}
                   className={cx(
                     "relative inline-flex items-center gap-2 px-3.5 py-3 text-sm font-semibold transition",
                     active
@@ -1360,68 +1550,155 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
                       Multi-Factor Authentication (MFA)
                     </h2>
                     <p className="mt-1 text-sm text-slate-500">
-                      Add an extra layer of security to your account.
+                      After your password, Hinora emails a 6-digit code to {profileEmail || "your account email"}.
                     </p>
                   </div>
 
-                  <div className="mt-5 flex flex-col gap-3 rounded-2xl border border-emerald-100 bg-emerald-50/80 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex items-center gap-2.5 text-sm font-semibold text-emerald-700">
-                      <ShieldCheck className="h-4.5 w-4.5" />
-                      <span>MFA is enabled</span>
-                    </div>
-                    <button
-                      type="button"
-                      className="inline-flex h-10 items-center justify-center rounded-xl border border-emerald-200 bg-white px-4 text-sm font-semibold text-slate-700"
+                  {(() => {
+                    const forced =
+                      mfaPolicy === "all" ||
+                      (mfaPolicy === "admins" && profileUser?.role === "ADMIN");
+                    const enabled = Boolean(forced || profileUser?.mfaEmailEnabled);
+                    return (
+                      <>
+                  <div
+                    className={cx(
+                      "mt-5 flex flex-col gap-3 rounded-2xl border px-4 py-3 sm:flex-row sm:items-center sm:justify-between",
+                      enabled
+                        ? "border-emerald-100 bg-emerald-50/80"
+                        : "border-slate-200 bg-slate-50/80",
+                    )}
+                  >
+                    <div
+                      className={cx(
+                        "flex items-center gap-2.5 text-sm font-semibold",
+                        enabled ? "text-emerald-700" : "text-slate-600",
+                      )}
                     >
-                      Manage MFA
-                    </button>
+                      {enabled ? <ShieldCheck className="h-4.5 w-4.5" /> : <ShieldAlert className="h-4.5 w-4.5" />}
+                      <span>
+                        {forced
+                          ? "Required by your organization"
+                          : enabled
+                            ? "Email codes are on"
+                            : "Email codes are off"}
+                      </span>
+                    </div>
                   </div>
 
-                  <div className="mt-4 grid gap-3 md:grid-cols-2">
-                    <div className="rounded-2xl border border-slate-200 bg-slate-50/70 px-4 py-4">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-start gap-3">
-                          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-[var(--color-active-menu)] shadow-sm">
-                            <Smartphone className="h-4.5 w-4.5" />
-                          </span>
-                          <div>
-                            <div className="text-sm font-bold text-slate-900">Authenticator App</div>
-                            <div className="mt-1 text-xs text-slate-500">Added on Jun 20, 2026</div>
-                          </div>
+                  <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50/70 px-4 py-4">
+                    <div className="flex items-start gap-3">
+                      <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-[var(--color-active-menu)] shadow-sm">
+                        <Mail className="h-4.5 w-4.5" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-bold text-slate-900">Email one-time code</div>
+                        <div className="mt-1 text-xs text-slate-500">
+                          Codes are sent from your mail server to {profileEmail || "your email"}.
                         </div>
-                        <span className="inline-flex rounded-full bg-emerald-50 px-2.5 py-1 text-[0.7rem] font-bold text-[var(--color-success)]">
-                          Primary
-                        </span>
                       </div>
+                      {enabled ? (
+                        <span className="inline-flex rounded-full bg-emerald-50 px-2.5 py-1 text-[0.7rem] font-bold text-[var(--color-success)]">
+                          {forced ? "Required" : "On"}
+                        </span>
+                      ) : null}
                     </div>
+                  </div>
 
-                    <div className="rounded-2xl border border-slate-200 bg-slate-50/70 px-4 py-4">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-start gap-3">
-                          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-[var(--color-ai-accent)] shadow-sm">
-                            <KeyRound className="h-4.5 w-4.5" />
-                          </span>
-                          <div>
-                            <div className="text-sm font-bold text-slate-900">Backup Codes</div>
-                            <div className="mt-1 text-xs text-slate-500">10 codes remaining</div>
-                          </div>
-                        </div>
+                  {mfaToken ? (
+                    <div className="mt-4 space-y-3">
+                      <label className="text-sm font-semibold text-slate-800" htmlFor="mfa-enroll-code">
+                        Enter the code we emailed you
+                      </label>
+                      <input
+                        id="mfa-enroll-code"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={mfaCode}
+                        onChange={(event) => setMfaCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                        className="h-11 w-full rounded-xl border border-slate-200 px-3 text-center text-lg tracking-[0.35em] outline-none focus:border-[var(--color-active-menu)]"
+                      />
+                      {mfaDebug ? (
+                        <p className="text-sm font-semibold text-amber-700">
+                          Mail server is not configured yet. Dev code: {mfaDebug}
+                        </p>
+                      ) : null}
+                      <button
+                        type="button"
+                        disabled={mfaBusy || mfaCode.length !== 6}
+                        onClick={() => void confirmEmailMfa()}
+                        className="inline-flex h-11 items-center justify-center rounded-xl bg-[var(--color-active-menu)] px-4 text-sm font-semibold text-white disabled:opacity-60"
+                      >
+                        {mfaBusy ? "Confirming..." : "Confirm email codes"}
+                      </button>
+                    </div>
+                  ) : !enabled ? (
+                    <div className="mt-4 flex justify-end">
+                      <button
+                        type="button"
+                        disabled={mfaBusy}
+                        onClick={() => void startEmailMfa()}
+                        className="inline-flex h-11 items-center justify-center rounded-xl bg-[var(--color-active-menu)] px-4 text-sm font-semibold text-white disabled:opacity-60"
+                      >
+                        {mfaBusy ? "Sending..." : "Turn on email codes"}
+                      </button>
+                    </div>
+                  ) : !forced ? (
+                    <div className="mt-4 space-y-3">
+                      <label className="text-sm font-semibold text-slate-800" htmlFor="mfa-disable-password">
+                        Current password to turn off
+                      </label>
+                      <div className="relative">
+                        <input
+                          id="mfa-disable-password"
+                          type={showMfaDisablePassword ? "text" : "password"}
+                          value={mfaDisablePassword}
+                          onChange={(event) => setMfaDisablePassword(event.target.value)}
+                          className="h-11 w-full rounded-xl border border-slate-200 px-3 pr-11 text-sm outline-none focus:border-[var(--color-active-menu)]"
+                        />
                         <button
                           type="button"
-                          className="inline-flex h-9 items-center justify-center rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700"
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"
+                          onClick={() => setShowMfaDisablePassword((current) => !current)}
                         >
-                          View Codes
+                          {showMfaDisablePassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          disabled={mfaBusy || !mfaDisablePassword.trim()}
+                          onClick={() => void disableEmailMfa()}
+                          className="inline-flex h-11 items-center justify-center rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 disabled:opacity-60"
+                        >
+                          {mfaBusy ? "Turning off..." : "Turn off email codes"}
                         </button>
                       </div>
                     </div>
-                  </div>
+                  ) : null}
+
+                  {mfaMessage ? (
+                    <div
+                      className={cx(
+                        "mt-4 rounded-xl border px-4 py-3 text-sm font-medium",
+                        mfaMessage.type === "success"
+                          ? "border-emerald-200 bg-emerald-50 text-[var(--color-success)]"
+                          : "border-red-200 bg-red-50 text-[var(--color-error)]",
+                      )}
+                    >
+                      {mfaMessage.text}
+                    </div>
+                  ) : null}
 
                   <div className="mt-4 flex items-start gap-2 text-sm text-slate-500">
                     <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
                     <span>
-                      If you lose access to your authenticator app, use a backup code to sign in.
+                      You do not need an authenticator app. Check the inbox for the address on this account.
                     </span>
                   </div>
+                      </>
+                    );
+                  })()}
                 </section>
 
                 <section className="rounded-[20px] border border-slate-200 bg-white p-5 shadow-[0_10px_30px_rgba(15,23,42,0.04)] sm:p-6">
@@ -1429,52 +1706,69 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
                     <div>
                       <h2 className="text-lg font-bold text-slate-900">Recovery Options</h2>
                       <p className="mt-1 text-sm text-slate-500">
-                        These options help you recover your account if you lose access.
+                        Sign-in codes go to your account email. Update email or phone on Personal.
                       </p>
                     </div>
                     <button
                       type="button"
+                      onClick={() => openTab("personal")}
                       className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700"
                     >
                       <Pencil className="h-4 w-4" />
-                      <span>Manage Recovery Options</span>
+                      <span>Edit on Personal</span>
                     </button>
                   </div>
 
                   <div className="mt-5 space-y-3">
                     <button
                       type="button"
+                      onClick={() => openTab("personal")}
                       className="flex w-full items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50/60 px-4 py-3 text-left transition hover:bg-slate-50"
                     >
                       <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-[var(--color-active-menu)] shadow-sm">
                         <Mail className="h-4.5 w-4.5" />
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="text-sm font-bold text-slate-900">Recovery Email</div>
+                        <div className="text-sm font-bold text-slate-900">Account email</div>
                         <div className="mt-0.5 truncate text-sm text-slate-500">
-                          juan.recovery@hinora.com
+                          {profileEmail || "No email on this account"}
                         </div>
                       </div>
-                      <span className="inline-flex rounded-full bg-emerald-50 px-2.5 py-1 text-[0.7rem] font-bold text-[var(--color-success)]">
-                        Verified
-                      </span>
+                      {profileEmail ? (
+                        <span className="inline-flex rounded-full bg-emerald-50 px-2.5 py-1 text-[0.7rem] font-bold text-[var(--color-success)]">
+                          Used for codes
+                        </span>
+                      ) : (
+                        <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-[0.7rem] font-bold text-slate-500">
+                          Missing
+                        </span>
+                      )}
                       <ChevronRight className="h-4 w-4 text-slate-400" />
                     </button>
 
                     <button
                       type="button"
+                      onClick={() => openTab("personal")}
                       className="flex w-full items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50/60 px-4 py-3 text-left transition hover:bg-slate-50"
                     >
                       <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-[var(--color-active-menu)] shadow-sm">
                         <Phone className="h-4.5 w-4.5" />
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="text-sm font-bold text-slate-900">Recovery Phone</div>
-                        <div className="mt-0.5 truncate text-sm text-slate-500">+63 917 123 4567</div>
+                        <div className="text-sm font-bold text-slate-900">Phone</div>
+                        <div className="mt-0.5 truncate text-sm text-slate-500">
+                          {profileForm.phone.trim() || "Not set"}
+                        </div>
                       </div>
-                      <span className="inline-flex rounded-full bg-emerald-50 px-2.5 py-1 text-[0.7rem] font-bold text-[var(--color-success)]">
-                        Verified
-                      </span>
+                      {profileForm.phone.trim() ? (
+                        <span className="inline-flex rounded-full bg-emerald-50 px-2.5 py-1 text-[0.7rem] font-bold text-[var(--color-success)]">
+                          On file
+                        </span>
+                      ) : (
+                        <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-[0.7rem] font-bold text-slate-500">
+                          Optional
+                        </span>
+                      )}
                       <ChevronRight className="h-4 w-4 text-slate-400" />
                     </button>
                   </div>
@@ -1655,219 +1949,154 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
 
             {activeTab === "preferences" ? (
               <div className="space-y-4">
-                <section className="rounded-[22px] border border-slate-200 bg-white p-6 shadow-[0_10px_30px_rgba(15,23,42,0.04)] sm:p-7">
-                  <div>
-                    <h2 className="text-xl font-bold text-slate-900">Appearance</h2>
-                    <p className="mt-1 text-sm text-slate-500">
-                      Customize how Hinora looks and feels for your account.
-                    </p>
-                  </div>
+                <div>
+                  <h2 className="text-xl font-bold text-slate-900">Appearance & display</h2>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Make Hinora comfortable to read and work in. Changes preview instantly and are saved from the bar at the bottom.
+                  </p>
+                </div>
 
-                  <div className="mt-5">
-                    <div className="text-xs font-bold uppercase tracking-[0.08em] text-slate-500">
-                      Theme
-                    </div>
-                    <div className="mt-3 grid gap-3 sm:grid-cols-3">
-                      {themeOptions.map((option) => {
-                        const selected = preferences.theme === option.id;
-                        const ThemeIcon = option.Icon;
-                        return (
-                          <button
-                            key={option.id}
-                            type="button"
-                            onClick={() => updatePreference("theme", option.id)}
-                            className={cx(
-                              "flex items-center gap-3 rounded-2xl border px-4 py-3.5 text-left transition",
-                              selected
-                                ? "border-[var(--color-active-menu)] bg-blue-50/50 shadow-[0_0_0_1px_var(--color-active-menu)]"
-                                : "border-slate-200 bg-white hover:border-slate-300",
-                            )}
-                          >
-                            <span
-                              className={cx(
-                                "flex h-10 w-10 items-center justify-center rounded-xl",
-                                selected
-                                  ? "bg-blue-100 text-[var(--color-active-menu)]"
-                                  : "bg-slate-100 text-slate-500",
-                              )}
-                            >
-                              <ThemeIcon className="h-5 w-5" />
-                            </span>
-                            <span className="flex-1 text-sm font-bold text-slate-800">
-                              {option.label}
-                            </span>
-                            <span
-                              className={cx(
-                                "flex h-5 w-5 items-center justify-center rounded-full border-2",
-                                selected
-                                  ? "border-[var(--color-active-menu)]"
-                                  : "border-slate-300 bg-white",
-                              )}
-                            >
-                              {selected ? (
-                                <span className="h-2.5 w-2.5 rounded-full bg-[var(--color-active-menu)]" />
-                              ) : null}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div className="mt-6">
-                    <div className="text-xs font-bold uppercase tracking-[0.08em] text-slate-500">
-                      Primary Color
-                    </div>
-                    <div className="mt-3 flex flex-wrap items-center gap-2.5">
-                      {primaryColors.map((color) => {
-                        const selected = preferences.primaryColor === color.id;
-                        return (
-                          <button
-                            key={color.id}
-                            type="button"
-                            aria-label={color.label}
-                            onClick={() => updatePreference("primaryColor", color.id)}
-                            className={cx(
-                              "flex h-9 w-9 items-center justify-center rounded-full transition",
-                              selected
-                                ? "ring-2 ring-[var(--color-active-menu)] ring-offset-2"
-                                : "hover:scale-105",
-                            )}
-                            style={{ backgroundColor: color.value }}
-                          >
-                            {selected ? <Check className="h-4 w-4 text-white" /> : null}
-                          </button>
-                        );
-                      })}
+                <section className="rounded-[22px] border border-slate-200 bg-white p-5 shadow-[0_10px_30px_rgba(15,23,42,0.04)] sm:p-6">
+                  <h3 className="text-base font-bold text-slate-900">Theme</h3>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Also available from the moon button in the top bar, which applies immediately.
+                  </p>
+                  <div className="mt-4 grid gap-3 sm:grid-cols-3">
+                    {themeOptions.map((option) => (
                       <button
+                        key={option.id}
                         type="button"
-                        className="inline-flex h-9 items-center gap-1.5 rounded-full border border-dashed border-slate-300 bg-white px-3 text-xs font-bold text-slate-500 transition hover:border-slate-400 hover:text-slate-700"
+                        onClick={() => updatePreference("theme", option.id)}
+                        className="text-left"
                       >
-                        <Plus className="h-3.5 w-3.5" />
-                        Custom
+                        <ThemePreview option={option} selected={preferences.theme === option.id} />
                       </button>
-                    </div>
+                    ))}
                   </div>
+                </section>
 
-                  <div className="mt-6 grid gap-4 sm:grid-cols-2">
-                    <PreferenceSelect
-                      label="Font Size"
+                <section className="rounded-[22px] border border-slate-200 bg-white p-5 shadow-[0_10px_30px_rgba(15,23,42,0.04)] sm:p-6">
+                  <h3 className="text-base font-bold text-slate-900">Sidebar style</h3>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Light uses a soft tint of the accent you pick. In dark theme the sidebar stays dark.
+                  </p>
+                  <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                    {([
+                      { id: "dark", label: "Dark", hint: "Navy, current" },
+                      { id: "light", label: "Light", hint: "Soft tint of the accent" },
+                    ] as Array<{ id: SidebarStyle; label: string; hint: string }>).map((option) => {
+                      const selected = preferences.sidebarStyle === option.id;
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          onClick={() => updatePreference("sidebarStyle", option.id)}
+                          className={cx(
+                            "flex items-center gap-3 rounded-2xl border px-4 py-3.5 text-left transition",
+                            selected
+                              ? "border-[var(--color-active-menu)] ring-4 ring-[color-mix(in_srgb,var(--color-active-menu)_18%,transparent)]"
+                              : "border-slate-200 hover:border-slate-300",
+                          )}
+                        >
+                          <span
+                            className="h-10 w-10 shrink-0 rounded-xl border border-black/5"
+                            style={{
+                              background:
+                                option.id === "dark"
+                                  ? "linear-gradient(180deg,#0d1c33,#091423)"
+                                  : selectedPrimaryColor.value,
+                              opacity: option.id === "light" ? 0.22 : 1,
+                            }}
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-sm font-bold text-slate-900">{option.label}</span>
+                            <span className="block text-xs text-slate-500">{option.hint}</span>
+                          </span>
+                          <span
+                            className={cx(
+                              "flex h-5 w-5 items-center justify-center rounded-full border-2",
+                              selected
+                                ? "border-[var(--color-active-menu)]"
+                                : "border-slate-300 bg-white",
+                            )}
+                          >
+                            {selected ? (
+                              <span className="h-2.5 w-2.5 rounded-full bg-[var(--color-active-menu)]" />
+                            ) : null}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                <section className="rounded-[22px] border border-slate-200 bg-white p-5 shadow-[0_10px_30px_rgba(15,23,42,0.04)] sm:p-6">
+                  <h3 className="text-base font-bold text-slate-900">Accent colour</h3>
+                  <p className="mt-1 text-sm text-slate-500">Used for buttons, switches, focus rings, and the light sidebar tint.</p>
+                  <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                    {primaryColors.map((color) => {
+                      const selected = preferences.primaryColor === color.id;
+                      const swatch = color.id === "pink" ? accentSwatch(color.value) : color.value;
+                      return (
+                        <button
+                          key={color.id}
+                          type="button"
+                          aria-label={color.label}
+                          onClick={() => updatePreference("primaryColor", color.id)}
+                          className={cx(
+                            "flex h-9 w-9 items-center justify-center rounded-full transition",
+                            selected ? "ring-2 ring-offset-2" : "hover:scale-105",
+                          )}
+                          style={{
+                            backgroundColor: swatch,
+                            ...(selected ? { boxShadow: `0 0 0 2px ${color.value}` } : {}),
+                          }}
+                        >
+                          {selected ? (
+                            <Check
+                              className={cx(
+                                "h-4 w-4",
+                                isLightSwatch(swatch) ? "text-slate-800" : "text-white",
+                              )}
+                            />
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                <section className="rounded-[22px] border border-slate-200 bg-white p-5 shadow-[0_10px_30px_rgba(15,23,42,0.04)] sm:p-6">
+                  <h3 className="text-base font-bold text-slate-900">Reading & motion</h3>
+                  <div className="mt-4 max-w-md">
+                    <label className="mb-1.5 block text-sm font-semibold text-slate-700">Font size</label>
+                    <DropdownSelect
                       value={preferences.fontSize}
-                      onChange={(value) => updatePreference("fontSize", value)}
-                      Icon={Type}
-                      options={["Small", "Medium (Default)", "Large", "Extra Large"]}
+                      onChange={(value) => {
+                        if (value) updatePreference("fontSize", value);
+                      }}
+                      options={[
+                        { value: "Small", label: "Small" },
+                        { value: "Medium (Default)", label: "Medium (Default)" },
+                        { value: "Large", label: "Large" },
+                        { value: "Extra Large", label: "Extra Large" },
+                      ]}
+                      allowClear={false}
+                      aria-label="Font size"
                     />
                   </div>
-
                   <div className="mt-4 space-y-3">
                     <PreferenceToggle
-                      label="Compact Mode"
-                      description="Display more content in less space"
+                      label="Compact mode"
+                      description="Tighter spacing so more fits on screen."
                       checked={preferences.compactMode}
                       onChange={(checked) => updatePreference("compactMode", checked)}
                     />
                     <PreferenceToggle
-                      label="Reduce Motion"
-                      description="Minimize animations throughout the app"
+                      label="Reduce motion"
+                      description="Turn off animations and transitions."
                       checked={preferences.reduceMotion}
                       onChange={(checked) => updatePreference("reduceMotion", checked)}
-                    />
-                  </div>
-                </section>
-
-                <section className="rounded-[22px] border border-slate-200 bg-white p-6 shadow-[0_10px_30px_rgba(15,23,42,0.04)] sm:p-7">
-                  <div>
-                    <h2 className="text-xl font-bold text-slate-900">Regional & Language</h2>
-                    <p className="mt-1 text-sm text-slate-500">
-                      Set language, date, time, and regional display formats.
-                    </p>
-                  </div>
-
-                  <div className="mt-5 grid gap-4 sm:grid-cols-2">
-                    <PreferenceSelect
-                      label="Language"
-                      value={preferences.language}
-                      onChange={(value) => updatePreference("language", value)}
-                      Icon={Globe2}
-                      options={[
-                        "English (United States)",
-                        "English (United Kingdom)",
-                        "Filipino",
-                      ]}
-                    />
-                    <PreferenceSelect
-                      label="Date Format"
-                      value={preferences.dateFormat}
-                      onChange={(value) => updatePreference("dateFormat", value)}
-                      Icon={CalendarDays}
-                      options={[
-                        "MMM DD, YYYY (Aug 05, 2026)",
-                        "DD/MM/YYYY (05/08/2026)",
-                        "YYYY-MM-DD (2026-08-05)",
-                      ]}
-                    />
-                    <PreferenceSelect
-                      label="Time Format"
-                      value={preferences.timeFormat}
-                      onChange={(value) => updatePreference("timeFormat", value)}
-                      Icon={Clock3}
-                      options={["12-hour (1:30 PM)", "24-hour (13:30)"]}
-                    />
-                    <PreferenceSelect
-                      label="Time Zone"
-                      value={preferences.timeZone}
-                      onChange={(value) => updatePreference("timeZone", value)}
-                      Icon={Globe2}
-                      options={[
-                        "(GMT+08:00) Asia/Manila",
-                        "(GMT+09:00) Asia/Tokyo",
-                        "(GMT+00:00) UTC",
-                      ]}
-                    />
-                    <PreferenceSelect
-                      label="First Day of Week"
-                      value={preferences.firstDayOfWeek}
-                      onChange={(value) => updatePreference("firstDayOfWeek", value)}
-                      Icon={CalendarDays}
-                      options={["Monday", "Sunday", "Saturday"]}
-                    />
-                  </div>
-                </section>
-
-                <section className="rounded-[22px] border border-slate-200 bg-white p-6 shadow-[0_10px_30px_rgba(15,23,42,0.04)] sm:p-7">
-                  <div>
-                    <h2 className="text-xl font-bold text-slate-900">Dashboard Preferences</h2>
-                    <p className="mt-1 text-sm text-slate-500">
-                      Control your default dashboard view and list density.
-                    </p>
-                  </div>
-
-                  <div className="mt-5 grid gap-4 sm:grid-cols-2">
-                    <PreferenceSelect
-                      label="Default Dashboard View"
-                      value={preferences.defaultDashboardView}
-                      onChange={(value) => updatePreference("defaultDashboardView", value)}
-                      Icon={LayoutDashboard}
-                      options={[
-                        "My Compliance Overview",
-                        "Policy Library",
-                        "Acknowledgements",
-                      ]}
-                    />
-                    <PreferenceSelect
-                      label="Items per Page"
-                      value={preferences.itemsPerPage}
-                      onChange={(value) => updatePreference("itemsPerPage", value)}
-                      options={["10 items", "20 items", "50 items", "100 items"]}
-                    />
-                  </div>
-
-                  <div className="mt-4">
-                    <PreferenceToggle
-                      label="Show Quick Actions"
-                      description="Display quick action shortcuts on your dashboard"
-                      checked={preferences.showQuickActions}
-                      onChange={(checked) => updatePreference("showQuickActions", checked)}
                     />
                   </div>
                 </section>
@@ -2039,28 +2268,31 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
                 <section className="rounded-[20px] border border-slate-200 bg-white p-5 shadow-[0_10px_30px_rgba(15,23,42,0.04)]">
                   <h3 className="text-base font-bold text-slate-900">Preferences Summary</h3>
                   <dl className="mt-4 space-y-3 text-sm">
-                    {[
+                    {(
+                      [
                       {
                         label: "Theme",
                         value: preferences.theme.charAt(0).toUpperCase() + preferences.theme.slice(1),
                         Icon: Sun,
                       },
                       {
-                        label: "Primary Color",
+                        label: "Accent colour",
                         value: selectedPrimaryColor.label,
                         Icon: Palette,
                       },
-                      { label: "Language", value: "English", Icon: Globe2 },
-                      { label: "Date Format", value: "MMM DD, YYYY", Icon: CalendarDays },
-                      { label: "Time Zone", value: "Asia/Manila", Icon: Globe2 },
-                      { label: "Time Format", value: preferences.timeFormat.includes("12") ? "12-hour" : "24-hour", Icon: Clock3 },
                       { label: "Font Size", value: preferences.fontSize.replace(" (Default)", ""), Icon: Type },
                       {
                         label: "Compact Mode",
                         value: preferences.compactMode ? "On" : "Off",
                         Icon: SlidersHorizontal,
                       },
-                    ].map((item) => {
+                      {
+                        label: "Sidebar",
+                        value: preferences.sidebarStyle === "light" ? "Light" : "Dark",
+                        Icon: PanelLeft,
+                      },
+                    ] as Array<{ label: string; value: string; Icon: LucideIcon }>
+                    ).map((item) => {
                       const ItemIcon = item.Icon;
                       return (
                         <div key={item.label} className="flex items-center justify-between gap-3">
@@ -2078,7 +2310,7 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
                 <section className="rounded-[20px] border border-slate-200 bg-white p-5 shadow-[0_10px_30px_rgba(15,23,42,0.04)]">
                   <h3 className="text-base font-bold text-slate-900">Quick Tips</h3>
                   <ul className="mt-4 space-y-3">
-                    {preferenceTips.map((tip) => {
+                    {employeePreferenceTips.map((tip) => {
                       const TipIcon = tip.Icon;
                       return (
                         <li
@@ -2154,8 +2386,8 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
                     location: session.location,
                     isCurrent: session.isCurrent,
                   }))}
-                onViewDevices={() => setActiveTab("devices")}
-                onOpenSecurity={() => setActiveTab("security")}
+                onViewDevices={() => openTab("devices")}
+                onOpenSecurity={() => openTab("security")}
               />
             ) : null}
 
@@ -2259,7 +2491,7 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
 
                   <button
                     type="button"
-                    onClick={() => setActiveTab("activity")}
+                    onClick={() => openTab("activity")}
                     className="mt-5 inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 text-sm font-semibold text-slate-700 transition hover:bg-slate-100"
                   >
                     <History className="h-4 w-4" />
@@ -2270,6 +2502,35 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
             ) : null}
           </aside>
         </div>
+
+        {activeTab === "preferences" && isPreferencesDirty ? (
+          <div className="sticky bottom-4 z-20 mt-5 flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white/95 px-4 py-3 shadow-[0_12px_40px_rgba(15,23,42,0.12)] backdrop-blur sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm font-semibold text-slate-700">You have unsaved appearance changes.</p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!lastSavedPreferences.current) return;
+                  const saved = JSON.parse(lastSavedPreferences.current) as typeof defaultPreferences;
+                  setPreferences(saved);
+                  applyDisplayPreferences(saved);
+                  setTheme(saved.theme);
+                }}
+                className="inline-flex h-10 items-center rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700"
+              >
+                Discard
+              </button>
+              <button
+                type="button"
+                onClick={() => void savePreferences(preferences)}
+                disabled={isSavingPreferences}
+                className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--color-active-menu)] px-4 text-sm font-semibold text-white disabled:opacity-60"
+              >
+                {isSavingPreferences ? "Saving..." : "Save changes"}
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         <ModuleGuide guideKey="Profile" />
       </div>

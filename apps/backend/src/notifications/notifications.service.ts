@@ -12,6 +12,7 @@ import {
   Prisma,
   UserStatus,
 } from '@prisma/client';
+import { OrganizationSettingsService } from '../organization-settings/organization-settings.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { InboxEventsService } from './inbox-events.service';
 
@@ -45,6 +46,7 @@ export class NotificationsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly events: InboxEventsService,
+    private readonly organizationSettings: OrganizationSettingsService,
   ) {}
 
   async list(userId: string, query: Record<string, string | undefined>) {
@@ -81,6 +83,9 @@ export class NotificationsService {
       ],
     };
 
+    const sender = (await this.organizationSettings.getSystemSettings())
+      .systemEmailSender;
+
     const [total, unread, items, counts] = await Promise.all([
       this.prisma.notificationMessage.count({ where }),
       this.unreadCountFor(userId),
@@ -107,7 +112,7 @@ export class NotificationsService {
       data: {
         unread,
         counts,
-        items: items.map((row) => this.toInboxItem(row)),
+        items: items.map((row) => this.toInboxItem(row, sender)),
         pagination: {
           page,
           pageSize,
@@ -140,7 +145,9 @@ export class NotificationsService {
       });
     }
     this.events.notify([userId]);
-    return { data: this.toInboxItem(next) };
+    const sender = (await this.organizationSettings.getSystemSettings())
+      .systemEmailSender;
+    return { data: this.toInboxItem(next, sender) };
   }
 
   async markAllRead(userId: string) {
@@ -350,18 +357,21 @@ export class NotificationsService {
     return { all, unread, assignments, compliance, system, updates };
   }
 
-  private toInboxItem(row: {
-    id: string;
-    title: string;
-    body: string;
-    category: NotificationCategory;
-    priority: NotificationPriority;
-    readAt: Date | null;
-    createdAt: Date;
-    policyId: string | null;
-    metadata: Prisma.JsonValue;
-    policy: { id: string; title: string; version: number } | null;
-  }) {
+  private toInboxItem(
+    row: {
+      id: string;
+      title: string;
+      body: string;
+      category: NotificationCategory;
+      priority: NotificationPriority;
+      readAt: Date | null;
+      createdAt: Date;
+      policyId: string | null;
+      metadata: Prisma.JsonValue;
+      policy: { id: string; title: string; version: number } | null;
+    },
+    fromEmail?: string,
+  ) {
     const meta = this.readMetadata(row.metadata);
     const policyName =
       meta.policyName ||
@@ -376,6 +386,7 @@ export class NotificationsService {
       createdAt: row.createdAt.toISOString(),
       policyId: row.policyId ?? row.policy?.id ?? null,
       policyName: policyName ?? null,
+      fromEmail: fromEmail ?? null,
       assignedBy: meta.assignedBy ?? null,
       assignedDate: meta.assignedDate ?? null,
       dueDate: meta.dueDate ?? null,

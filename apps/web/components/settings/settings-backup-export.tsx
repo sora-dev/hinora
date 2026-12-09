@@ -28,6 +28,15 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { DropdownSelect } from "../ui/dropdown-select";
+import {
+  createDataExport,
+  deleteDataExport,
+  downloadDataExport,
+  fetchDataExports,
+  fetchExportStats,
+  type DataExportJob,
+  type ExportCategoryStats,
+} from "../../lib/backup-recovery";
 
 type ExportStep = 1 | 2 | 3 | 4;
 type ExportFormat = "zip" | "sql" | "csv";
@@ -177,7 +186,6 @@ const formatOptions: Array<{
   },
 ];
 
-const HISTORY_COUNT = 127;
 const historyTypeOptions = [
   { value: "Full Export", label: "Full Export" },
   { value: "Custom Export", label: "Custom Export" },
@@ -200,21 +208,6 @@ const pageSizeOptions = [
   { value: "50", label: "50" },
 ];
 
-const historyRequesters = [
-  { name: "Jethro Simbulan", role: "System Administrator" },
-  { name: "Maria Santos", role: "IT Specialist" },
-  { name: "Ana Reyes", role: "Compliance Officer" },
-];
-
-const historyTypes: ExportHistoryType[] = [
-  "Custom Export",
-  "Full Export",
-  "Database Export",
-  "Policy Export",
-  "Report Export",
-];
-const historyFormats: ExportHistoryFormat[] = ["ZIP", "SQL", "CSV"];
-
 function padTime(value: number) {
   return String(value).padStart(2, "0");
 }
@@ -227,85 +220,21 @@ function formatHistoryDate(date: Date) {
   return `${months[date.getUTCMonth()]} ${date.getUTCDate()}, ${date.getUTCFullYear()} ${padTime(hour12)}:${padTime(date.getUTCMinutes())} ${ampm}`;
 }
 
-function historyFileName(date: Date, format: ExportHistoryFormat) {
-  const stamp = `${date.getUTCFullYear()}-${padTime(date.getUTCMonth() + 1)}-${padTime(date.getUTCDate())}`;
-  return `hinora-export-${stamp}.${format.toLowerCase()}`;
+function mapExportJob(job: DataExportJob): ExportHistoryItem {
+  return {
+    id: job.id,
+    name: job.name,
+    type: job.exportType as ExportHistoryType,
+    format: job.format as ExportHistoryFormat,
+    size: formatSize(job.sizeBytes / (1024 * 1024)).replace("~ ", ""),
+    date: formatHistoryDate(new Date(job.createdAt)),
+    dateValue: job.createdAt,
+    requestedBy: job.requestedBy,
+    requestedByRole: "Administrator",
+    status: job.status === "COMPLETED" ? "Completed" : job.status === "RUNNING" ? "Completed" : "Failed",
+    errorDetail: job.statusDetail ?? undefined,
+  };
 }
-
-function historySize(index: number, format: ExportHistoryFormat) {
-  if (format === "CSV") return `${(8.4 + (index % 18) * 0.6).toFixed(1)} MB`;
-  if (format === "SQL") return `${(1.18 + (index % 9) * 0.28).toFixed(2)} GB`;
-  return `${(2.15 + (index % 12) * 0.34).toFixed(2)} GB`;
-}
-
-function createInitialHistory(): ExportHistoryItem[] {
-  const featured: ExportHistoryItem[] = [
-    {
-      id: "exp-001",
-      name: "hinora-export-2026-05-12.zip",
-      type: "Custom Export",
-      format: "ZIP",
-      size: "5.42 GB",
-      date: "May 12, 2026 03:20 PM",
-      dateValue: "2026-05-12T07:20:00.000Z",
-      requestedBy: "Jethro Simbulan",
-      requestedByRole: "System Administrator",
-      status: "Completed",
-    },
-    {
-      id: "exp-002",
-      name: "hinora-export-2026-04-01.zip",
-      type: "Full Export",
-      format: "ZIP",
-      size: "6.18 GB",
-      date: "Apr 1, 2026 09:00 AM",
-      dateValue: "2026-04-01T01:00:00.000Z",
-      requestedBy: "Jethro Simbulan",
-      requestedByRole: "System Administrator",
-      status: "Completed",
-    },
-    {
-      id: "exp-003",
-      name: "hinora-export-2026-03-18.sql",
-      type: "Custom Export",
-      format: "SQL",
-      size: "2.41 GB",
-      date: "Mar 18, 2026 11:44 AM",
-      dateValue: "2026-03-18T03:44:00.000Z",
-      requestedBy: "Maria Santos",
-      requestedByRole: "IT Specialist",
-      status: "Failed",
-      errorDetail: "Export stopped after the database dump exceeded the storage quota.",
-    },
-  ];
-
-  const start = new Date("2026-05-11T16:00:00.000Z");
-  const generated = Array.from({ length: HISTORY_COUNT - featured.length }, (_, index) => {
-    const date = new Date(start);
-    date.setUTCDate(start.getUTCDate() - index);
-    date.setUTCHours(2 + (index % 12), (index * 7) % 60, 0, 0);
-    const format = historyFormats[index % historyFormats.length];
-    const requester = historyRequesters[index % historyRequesters.length];
-    const failed = index % 11 === 4;
-    return {
-      id: `exp-${padTime(index + 4)}`,
-      name: historyFileName(date, format),
-      type: historyTypes[index % historyTypes.length],
-      format,
-      size: historySize(index, format),
-      date: formatHistoryDate(date),
-      dateValue: date.toISOString(),
-      requestedBy: requester.name,
-      requestedByRole: requester.role,
-      status: failed ? "Failed" : "Completed",
-      errorDetail: failed ? "The export job timed out before all selected data could be written." : undefined,
-    } satisfies ExportHistoryItem;
-  });
-
-  return [...featured, ...generated].sort((a, b) => (a.dateValue < b.dateValue ? 1 : -1));
-}
-
-const initialHistory = createInitialHistory();
 
 const defaultSelected: CategoryId[] = ["database", "documents", "users"];
 
@@ -364,7 +293,7 @@ function ExportHistoryDialog({
   const [menuId, setMenuId] = useState<string | null>(null);
   const [detailItem, setDetailItem] = useState<ExportHistoryItem | null>(null);
 
-  const newestValue = history[0]?.dateValue ?? "2026-05-13T02:00:00.000Z";
+  const newestValue = history[0]?.dateValue ?? new Date().toISOString();
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
     return history.filter((item) => {
@@ -394,11 +323,16 @@ function ExportHistoryDialog({
     setPage(1);
   }, [search, typeFilter, statusFilter, dateFilter, pageSize]);
 
-  function deleteItem(item: ExportHistoryItem) {
-    onChangeHistory((current) => current.filter((entry) => entry.id !== item.id));
-    setMenuId(null);
-    if (detailItem?.id === item.id) setDetailItem(null);
-    onBanner(`${item.name} removed from export history. This is a mockup and no file was deleted.`);
+  async function deleteItem(item: ExportHistoryItem) {
+    try {
+      await deleteDataExport(item.id);
+      onChangeHistory((current) => current.filter((entry) => entry.id !== item.id));
+      setMenuId(null);
+      if (detailItem?.id === item.id) setDetailItem(null);
+      onBanner(`${item.name} removed from export history.`);
+    } catch (error) {
+      onBanner(error instanceof Error ? error.message : "Unable to delete export.");
+    }
   }
 
   return (
@@ -552,7 +486,14 @@ function ExportHistoryDialog({
                         {item.status === "Completed" ? (
                           <button
                             type="button"
-                            onClick={() => onBanner(`Download started for ${item.name}. This is a mockup.`)}
+                            onClick={async () => {
+                              try {
+                                await downloadDataExport(item.id);
+                                onBanner(`Download started for ${item.name}.`);
+                              } catch (error) {
+                                onBanner(error instanceof Error ? error.message : "Unable to download export.");
+                              }
+                            }}
                             className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-50 hover:text-slate-700"
                             aria-label={`Download ${item.name}`}
                           >
@@ -580,18 +521,6 @@ function ExportHistoryDialog({
                         </button>
                         {menuId === item.id ? (
                           <div className="absolute right-0 top-9 z-20 w-40 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-[0_18px_40px_rgba(15,23,42,0.14)]">
-                            {item.status === "Failed" ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setMenuId(null);
-                                  onBanner(`Retry queued for ${item.name}. This is a mockup.`);
-                                }}
-                                className="flex w-full px-3 py-2 text-left text-sm font-semibold text-slate-700 hover:bg-slate-50"
-                              >
-                                Retry export
-                              </button>
-                            ) : null}
                             <button
                               type="button"
                               onClick={() => deleteItem(item)}
@@ -802,20 +731,36 @@ export default function BackupExportPanel({ onBanner }: { onBanner: (message: st
   const [format, setFormat] = useState<ExportFormat>("zip");
   const [destination, setDestination] = useState<ExportDestination>("download");
   const [compress, setCompress] = useState(true);
-  const [encrypt, setEncrypt] = useState(false);
-  const [password, setPassword] = useState("");
   const [includeMetadata, setIncludeMetadata] = useState(true);
   const [acknowledged, setAcknowledged] = useState(false);
   const [infoId, setInfoId] = useState<CategoryId | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [history, setHistory] = useState(initialHistory);
+  const [history, setHistory] = useState<ExportHistoryItem[]>([]);
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
   const [exportComplete, setExportComplete] = useState(false);
+  const [createdExportId, setCreatedExportId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [exportStamp, setExportStamp] = useState("current");
+  const [categoryStats, setCategoryStats] = useState<Record<CategoryId, ExportCategoryStats> | null>(null);
 
-  const selectedItems = categories.filter((item) => selected.has(item.id));
-  const allSelected = selected.size === categories.length;
+  const liveCategories = useMemo(
+    () =>
+      categories.map((item) => {
+        const stats = categoryStats?.[item.id];
+        if (!stats) return item;
+        return {
+          ...item,
+          count: stats.countLabel,
+          sizeMb: stats.sizeMb,
+          sizeLabel: formatSize(stats.sizeMb).replace("~ ", ""),
+        };
+      }),
+    [categoryStats],
+  );
+
+  const selectedItems = liveCategories.filter((item) => selected.has(item.id));
+  const allSelected = selected.size === liveCategories.length;
   const selectedMb = selectedItems.reduce((sum, item) => sum + item.sizeMb, 0);
   const exportType = allSelected ? "Full Export" : "Custom Export";
   const formatLabel = formatOptions.find((item) => item.id === format)?.label ?? "ZIP";
@@ -823,50 +768,28 @@ export default function BackupExportPanel({ onBanner }: { onBanner: (message: st
   const canContinue = selected.size > 0;
 
   const fileName = useMemo(() => {
-    const stamp = "2026-05-13";
-    return `hinora-export-${stamp}.${format}`;
-  }, [format]);
+    return `hinora-export-${exportStamp}.${format}`;
+  }, [exportStamp, format]);
 
   useEffect(() => {
-    if (!isExporting) return;
-
-    const timer = window.setInterval(() => {
-      setExportProgress((current) => {
-        if (current >= 100) {
-          window.clearInterval(timer);
-          setIsExporting(false);
-          setExportComplete(true);
-          setHistory((currentHistory) => [
-            {
-              id: `exp-${Date.now()}`,
-              name: fileName,
-              type: exportType,
-              format: formatLabel as ExportHistoryFormat,
-              size: formatSize(selectedMb).replace("~ ", ""),
-              date: "May 13, 2026 10:53 PM",
-              dateValue: "2026-05-13T14:53:00.000Z",
-              requestedBy: "Jethro Simbulan",
-              requestedByRole: "System Administrator",
-              status: "Completed",
-            },
-            ...currentHistory,
-          ]);
-          onBanner(
-            destination === "download"
-              ? "Export ready. This is a mockup and no file was generated."
-              : "Export saved to backup storage. This is a mockup and no file was stored.",
-          );
-          return 100;
-        }
-        return Math.min(100, current + 8);
+    let active = true;
+    setExportStamp(new Date().toISOString().slice(0, 10));
+    Promise.all([fetchDataExports(), fetchExportStats()])
+      .then(([jobs, stats]) => {
+        if (!active) return;
+        setHistory(jobs.map(mapExportJob));
+        setCategoryStats(stats);
+      })
+      .catch((loadError: unknown) => {
+        if (active) onBanner(loadError instanceof Error ? loadError.message : "Unable to load export history.");
       });
-    }, 180);
-
-    return () => window.clearInterval(timer);
-  }, [destination, exportType, fileName, formatLabel, isExporting, onBanner, selectedMb]);
+    return () => {
+      active = false;
+    };
+  }, [onBanner]);
 
   function toggleAll(checked: boolean) {
-    setSelected(checked ? new Set(categories.map((item) => item.id)) : new Set());
+    setSelected(checked ? new Set(liveCategories.map((item) => item.id)) : new Set());
     setError(null);
   }
 
@@ -886,13 +809,12 @@ export default function BackupExportPanel({ onBanner }: { onBanner: (message: st
     setFormat("zip");
     setDestination("download");
     setCompress(true);
-    setEncrypt(false);
-    setPassword("");
     setIncludeMetadata(true);
     setAcknowledged(false);
     setIsExporting(false);
     setExportProgress(0);
     setExportComplete(false);
+    setCreatedExportId(null);
     setError(null);
     setInfoId(null);
   }
@@ -907,20 +829,40 @@ export default function BackupExportPanel({ onBanner }: { onBanner: (message: st
   }
 
   function goToReview() {
-    if (encrypt && password.trim().length < 8) {
-      setError("Encryption password must be at least 8 characters.");
-      return;
-    }
     setError(null);
     setStep(3);
   }
 
-  function startExport() {
+  async function startExport() {
     if (!acknowledged) return;
     setExportComplete(false);
-    setExportProgress(6);
+    setExportProgress(20);
     setIsExporting(true);
     setStep(4);
+    try {
+      const result = await createDataExport({
+        categories: [...selected],
+        format,
+        destination,
+        compress,
+        includeMetadata,
+      });
+      setCreatedExportId(result.id);
+      setExportProgress(100);
+      setExportComplete(true);
+      setHistory((await fetchDataExports()).map(mapExportJob));
+      onBanner(
+        destination === "download"
+          ? "Export is ready to download."
+          : "Export saved to backup storage.",
+      );
+    } catch (exportError) {
+      setError(exportError instanceof Error ? exportError.message : "Unable to create export.");
+      setExportProgress(0);
+      setStep(3);
+    } finally {
+      setIsExporting(false);
+    }
   }
 
   const summaryCard = (
@@ -934,7 +876,7 @@ export default function BackupExportPanel({ onBanner }: { onBanner: (message: st
           {selected.size ? formatSize(selectedMb) : "—"}
         </SummaryRow>
         <SummaryRow icon={<Check className="h-4 w-4" />} label="Items Selected">
-          {selected.size} of {categories.length}
+          {selected.size} of {liveCategories.length}
         </SummaryRow>
         <SummaryRow icon={<Clock3 className="h-4 w-4" />} label="Estimated Duration">
           {estimateDuration(selectedMb)}
@@ -1002,7 +944,7 @@ export default function BackupExportPanel({ onBanner }: { onBanner: (message: st
 
                 <div className="mt-5 text-sm font-bold text-slate-900">Select Specific Data (Custom Export)</div>
                 <div className="mt-3 divide-y divide-slate-100 overflow-hidden rounded-2xl border border-slate-200">
-                  {categories.map((item) => {
+                  {liveCategories.map((item) => {
                     const checked = selected.has(item.id);
                     const Icon = item.Icon;
                     return (
@@ -1119,7 +1061,7 @@ export default function BackupExportPanel({ onBanner }: { onBanner: (message: st
                       )}
                     >
                       <span className="block text-sm font-bold text-slate-900">Save to backup storage</span>
-                      <span className="mt-0.5 block text-xs text-slate-500">Store the export in Supabase Storage.</span>
+                      <span className="mt-0.5 block text-xs text-slate-500">Store the export in Hinora database storage.</span>
                     </button>
                   </div>
                 </div>
@@ -1142,29 +1084,6 @@ export default function BackupExportPanel({ onBanner }: { onBanner: (message: st
                   />
                   Include export metadata
                 </label>
-                <div>
-                  <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
-                    <input
-                      type="checkbox"
-                      checked={encrypt}
-                      onChange={(event) => setEncrypt(event.target.checked)}
-                      className="h-4 w-4 rounded border-slate-300 accent-[var(--color-active-menu)]"
-                    />
-                    Encrypt export with a password
-                  </label>
-                  {encrypt ? (
-                    <input
-                      type="password"
-                      value={password}
-                      onChange={(event) => {
-                        setPassword(event.target.value);
-                        setError(null);
-                      }}
-                      placeholder="Minimum 8 characters"
-                      className="mt-2 h-11 w-full max-w-md rounded-xl border border-slate-200 px-3 text-sm font-semibold text-slate-800 outline-none focus:border-[var(--color-active-menu)] focus:ring-4 focus:ring-blue-100"
-                    />
-                  ) : null}
-                </div>
               </div>
               {summaryCard}
             </div>
@@ -1184,9 +1103,6 @@ export default function BackupExportPanel({ onBanner }: { onBanner: (message: st
                   </SummaryRow>
                   <SummaryRow icon={<Download className="h-4 w-4" />} label="Destination">
                     {destination === "download" ? "Download to this computer" : "Backup storage"}
-                  </SummaryRow>
-                  <SummaryRow icon={<ShieldAlert className="h-4 w-4" />} label="Encryption">
-                    {encrypt ? "Password protected" : "Off"}
                   </SummaryRow>
                   <SummaryRow icon={<Info className="h-4 w-4" />} label="Metadata">
                     {includeMetadata ? "Included" : "Not included"}
@@ -1217,14 +1133,22 @@ export default function BackupExportPanel({ onBanner }: { onBanner: (message: st
                     <h3 className="mt-4 text-lg font-bold text-slate-900">Export complete</h3>
                     <p className="mt-1 text-sm text-slate-500">
                       {destination === "download"
-                        ? `${fileName} is ready. This mockup does not generate a real file.`
-                        : `${fileName} was saved to backup storage. This mockup does not store a real file.`}
+                        ? `${fileName} is ready to download.`
+                        : `${fileName} was saved to backup storage.`}
                     </p>
                     <div className="mt-5 flex flex-col justify-center gap-2 sm:flex-row">
                       {destination === "download" ? (
                         <button
                           type="button"
-                          onClick={() => onBanner("Download started. This is a mockup and no file was generated.")}
+                          onClick={async () => {
+                            if (!createdExportId) return;
+                            try {
+                              await downloadDataExport(createdExportId);
+                              onBanner("Download started.");
+                            } catch (error) {
+                              onBanner(error instanceof Error ? error.message : "Unable to download export.");
+                            }
+                          }}
                           className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[var(--color-active-menu)] px-4 text-sm font-semibold text-white"
                         >
                           <Download className="h-4 w-4" />
@@ -1301,7 +1225,7 @@ export default function BackupExportPanel({ onBanner }: { onBanner: (message: st
               <button
                 type="button"
                 disabled={!acknowledged}
-                onClick={startExport}
+                onClick={() => void startExport()}
                 className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[var(--color-active-menu)] px-4 text-sm font-semibold text-white disabled:opacity-50"
               >
                 Start Export

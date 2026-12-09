@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
+import { OrganizationSettingsModule } from '../organization-settings/organization-settings.module';
 import { RolesPermissionsModule } from '../roles-permissions/roles-permissions.module';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
@@ -14,6 +15,7 @@ import { DeviceInfoService } from './device-info.service';
       },
     }),
     RolesPermissionsModule,
+    OrganizationSettingsModule,
   ],
   controllers: [AuthController],
   providers: [AuthService, DeviceInfoService],

@@ -34,6 +34,14 @@ type OpenAiSummaryPayload = {
   suggestedQuestions?: unknown;
 };
 
+export type UploadPreviewMetadata = {
+  title: string;
+  description: string;
+  department: string | null;
+  keywords: string[];
+  type: PolicyDocumentType;
+};
+
 const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
 
 @Injectable()
@@ -63,6 +71,99 @@ export class PolicyAnalysisService {
     }
 
     return this.generateLocalAnalysis(policy);
+  }
+
+  async extractUploadPreview(input: {
+    fileTitle: string;
+    content: string;
+    departments: string[];
+  }): Promise<UploadPreviewMetadata | null> {
+    const content = input.content.trim();
+    if (!this.hasConfiguredOpenAi() || !content) {
+      return null;
+    }
+
+    try {
+      const client = this.getClient();
+      const model = process.env.OPENAI_POLICY_MODEL?.trim() || DEFAULT_OPENAI_MODEL;
+      const completion = await client.chat.completions.create({
+        model,
+        temperature: 0.1,
+        response_format: { type: 'json_object' },
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Extract policy metadata from document text. Return valid JSON only. Do not invent departments or keywords that are not supported by the text.',
+          },
+          {
+            role: 'user',
+            content: [
+              'Return JSON with this shape:',
+              '{ "title": string, "description": string, "department": string | null, "keywords": string[], "type": "POLICY" | "GUIDELINE" | "PROCEDURE" }',
+              '',
+              'Rules:',
+              '- title: the document title, max 120 characters.',
+              '- description: 1-2 factual sentences from the text, max 500 characters.',
+              '- department: pick from the allowed list only, or null if none fit.',
+              `- allowed departments: ${input.departments.join(', ') || 'none'}`,
+              '- keywords: 3 to 8 topics that actually appear in the document.',
+              '- type: POLICY, GUIDELINE, or PROCEDURE based on the document.',
+              `- filename title hint: ${input.fileTitle}`,
+              '',
+              'Document text:',
+              content.slice(0, 12000),
+            ].join('\n'),
+          },
+        ],
+      });
+
+      const parsed = this.parseOpenAiPayload(
+        completion.choices[0]?.message?.content ?? '',
+      ) as Record<string, unknown>;
+      const typeValue = String(parsed.type ?? 'POLICY').toUpperCase();
+      const type = Object.values(PolicyDocumentType).includes(
+        typeValue as PolicyDocumentType,
+      )
+        ? (typeValue as PolicyDocumentType)
+        : PolicyDocumentType.POLICY;
+
+      const keywords = Array.isArray(parsed.keywords)
+        ? parsed.keywords
+            .map((item) => (typeof item === 'string' ? item.trim() : ''))
+            .filter(Boolean)
+            .slice(0, 8)
+        : [];
+
+      const departmentValue =
+        typeof parsed.department === 'string' ? parsed.department.trim() : '';
+      const department = input.departments.some(
+        (name) => name.toLowerCase() === departmentValue.toLowerCase(),
+      )
+        ? departmentValue
+        : null;
+
+      return {
+        title: this.limitText(
+          typeof parsed.title === 'string' && parsed.title.trim()
+            ? parsed.title.trim()
+            : input.fileTitle,
+          120,
+        ),
+        description: this.limitText(
+          typeof parsed.description === 'string' ? parsed.description.trim() : '',
+          500,
+        ),
+        department,
+        keywords,
+        type,
+      };
+    } catch (error: unknown) {
+      const message =
+        error instanceof Error ? error.message : 'Unknown OpenAI error.';
+      this.logger.warn(`Upload preview AI extract failed. ${message}`);
+      return null;
+    }
   }
 
   private async generateOpenAiAnalysis(

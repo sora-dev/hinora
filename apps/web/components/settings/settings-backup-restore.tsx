@@ -27,24 +27,29 @@ import {
   typeFilterOptions,
   type BackupRecord,
 } from "./settings-backup-history";
+import {
+  importBackup,
+  restoreBackup,
+} from "../../lib/backup-recovery";
+import { fetchSystemSettings, type SystemEnvironment } from "../../lib/system-settings";
 
 type RestoreStep = 1 | 2 | 3;
 type RestoreSource = "existing" | "upload";
-type RestoreType = "full" | "partial";
-type RestoreEnvironment = "production" | "staging";
+type RestoreEnvironment = SystemEnvironment;
 
 const PAGE_SIZE = 5;
 
 const restoreSteps = [
   { id: 1, label: "Select Backup", hint: "Choose a backup to restore" },
-  { id: 2, label: "Configure Restore", hint: "Choose what to restore" },
+  { id: 2, label: "Configure Restore", hint: "Review restore options" },
   { id: 3, label: "Confirm & Restore", hint: "Review and start restore" },
 ] as const;
 
-const environmentOptions = [
-  { value: "production", label: "Production" },
-  { value: "staging", label: "Staging" },
-];
+const environmentLabels: Record<RestoreEnvironment, string> = {
+  production: "Production",
+  staging: "Staging",
+  development: "Development",
+};
 
 function cx(...classes: Array<string | false | null | undefined>) {
   return classes.filter(Boolean).join(" ");
@@ -58,15 +63,21 @@ function formatFileSize(bytes: number) {
 }
 
 function recordFromUpload(file: File): BackupRecord {
+  const uploadedAt = new Date(file.lastModified || Date.now());
   return {
     id: "uploaded-backup",
     backupId: `bkp_upload_${file.name.replace(/\W+/g, "_").slice(0, 24)}`,
     name: file.name.replace(/\.hbak$/i, "") || "Uploaded Backup",
     type: "Full",
-    dateLabel: "August 15, 2026 02:00 AM",
-    dateValue: "2026-08-15T02:00:00.000Z",
+    dateLabel: new Intl.DateTimeFormat("en-PH", {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZone: "Asia/Manila",
+    }).format(uploadedAt),
+    dateValue: uploadedAt.toISOString(),
     createdBy: "Uploaded file",
     size: formatFileSize(file.size),
+    sizeBytes: file.size,
     status: "Success",
     storageName: "Local upload",
     storageRegion: "This computer",
@@ -74,6 +85,8 @@ function recordFromUpload(file: File): BackupRecord {
     duration: "00:00:00",
     includedItems: "Database, Files, Configurations",
     notes: "Uploaded from this computer",
+    locked: false,
+    restorePoint: false,
   };
 }
 
@@ -200,35 +213,45 @@ export default function BackupRestorePanel({
   const [page, setPage] = useState(1);
   const [infoId, setInfoId] = useState<string | null>(null);
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
+  const [importedBackup, setImportedBackup] = useState<BackupRecord | null>(null);
+  const [isImporting, setIsImporting] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [verifyProgress, setVerifyProgress] = useState(0);
-  const [restoreType, setRestoreType] = useState<RestoreType>("full");
   const [environment, setEnvironment] = useState<RestoreEnvironment>("production");
-  const [includeDatabase, setIncludeDatabase] = useState(true);
-  const [includeFiles, setIncludeFiles] = useState(true);
-  const [includeConfig, setIncludeConfig] = useState(true);
   const [createSafetyBackup, setCreateSafetyBackup] = useState(true);
   const [acknowledged, setAcknowledged] = useState(false);
   const [isRestoring, setIsRestoring] = useState(false);
   const [restoreProgress, setRestoreProgress] = useState(0);
   const [restoreComplete, setRestoreComplete] = useState(false);
 
+  useEffect(() => {
+    let cancelled = false;
+    void fetchSystemSettings()
+      .then((settings) => {
+        if (!cancelled) {
+          setEnvironment(settings.environment);
+        }
+      })
+      .catch(() => {
+        // Keep the production default if system settings cannot be loaded.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const uploadedRecord = uploadedFile ? recordFromUpload(uploadedFile) : null;
   const selectedExisting = backups.find((backup) => backup.id === selectedId) ?? null;
-  const selected = source === "upload" ? uploadedRecord : selectedExisting;
+  const selected = source === "upload" ? importedBackup ?? uploadedRecord : selectedExisting;
   const uploadVerified = Boolean(uploadedFile) && verifyProgress >= 100;
   const canContinueFromStep1 =
     source === "existing"
       ? Boolean(selectedExisting && selectedExisting.status === "Success")
       : uploadVerified;
 
-  const includeLabel = [includeDatabase ? "Database" : null, includeFiles ? "Files" : null, includeConfig ? "Configurations" : null]
-    .filter(Boolean)
-    .join(", ") || "None selected";
-
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
-    const newest = backups[0] ? new Date(backups[0].dateValue) : new Date("2026-05-13T02:00:00.000Z");
+    const newest = backups[0] ? new Date(backups[0].dateValue) : new Date();
 
     return backups.filter((backup) => {
       if (query) {
@@ -277,31 +300,14 @@ export default function BackupRestorePanel({
     return () => window.clearInterval(timer);
   }, [uploadedFile]);
 
-  useEffect(() => {
-    if (!isRestoring) return;
-
-    const timer = window.setInterval(() => {
-      setRestoreProgress((current) => {
-        if (current >= 100) {
-          window.clearInterval(timer);
-          setIsRestoring(false);
-          setRestoreComplete(true);
-          onBanner("Restore completed. This is a mockup and no live data was changed.");
-          return 100;
-        }
-        return Math.min(100, current + 8);
-      });
-    }, 180);
-
-    return () => window.clearInterval(timer);
-  }, [isRestoring, onBanner]);
-
   function assignFile(file: File | null) {
     if (!file) {
       setUploadedFile(null);
+      setImportedBackup(null);
       return;
     }
     setUploadedFile(file);
+    setImportedBackup(null);
     setSource("upload");
   }
 
@@ -311,11 +317,46 @@ export default function BackupRestorePanel({
     assignFile(event.dataTransfer.files?.[0] ?? null);
   }
 
-  function startRestore() {
+  async function continueFromSelection() {
+    if (source === "existing") {
+      setStep(2);
+      return;
+    }
+    if (!uploadedFile || !uploadVerified) return;
+    setIsImporting(true);
+    try {
+      const imported = await importBackup(uploadedFile);
+      setImportedBackup(imported);
+      setStep(2);
+      onBanner("Backup uploaded and verified.");
+    } catch (error) {
+      onBanner(error instanceof Error ? error.message : "Unable to import backup.");
+    } finally {
+      setIsImporting(false);
+    }
+  }
+
+  async function startRestore() {
     if (!acknowledged || !selected) return;
     setRestoreComplete(false);
-    setRestoreProgress(6);
+    setRestoreProgress(20);
     setIsRestoring(true);
+    try {
+      await restoreBackup({
+        backupId: selected.id,
+        environment,
+        createSafetyBackup,
+        acknowledged,
+      });
+      setRestoreProgress(100);
+      setRestoreComplete(true);
+      onBanner("Restore completed successfully.");
+    } catch (error) {
+      setRestoreProgress(0);
+      onBanner(error instanceof Error ? error.message : "Unable to restore backup.");
+    } finally {
+      setIsRestoring(false);
+    }
   }
 
   function resetWizard() {
@@ -596,7 +637,7 @@ export default function BackupRestorePanel({
                       <span className="text-[var(--color-active-menu)]">Browse Files</span>
                     </p>
                     <p className="mt-2 text-xs text-slate-400">
-                      Supported format: HINORA-BACKUP (.hbak). Maximum file size: 10 GB.
+                      Supported format: HINORA-BACKUP (.hbak). Maximum file size: 100 MB.
                     </p>
                     <input
                       ref={fileInputRef}
@@ -661,32 +702,9 @@ export default function BackupRestorePanel({
           {step === 2 ? (
             <section className="rounded-[22px] border border-slate-200 bg-white p-5 shadow-[0_10px_30px_rgba(15,23,42,0.04)] sm:p-6">
               <h3 className="text-base font-bold text-slate-900">Configure Restore</h3>
-              <p className="mt-1 text-sm text-slate-500">Choose what to restore and where it should be applied.</p>
-
-              <div className="mt-5">
-                <div className="mb-2 text-sm font-semibold text-slate-700">Restore Type</div>
-                <div className="grid gap-3 md:grid-cols-2">
-                  <SourceCard
-                    selected={restoreType === "full"}
-                    title="Full Restore"
-                    description="Replace the selected environment with this backup."
-                    icon={<RotateCcw className="h-5 w-5" />}
-                    onSelect={() => {
-                      setRestoreType("full");
-                      setIncludeDatabase(true);
-                      setIncludeFiles(true);
-                      setIncludeConfig(true);
-                    }}
-                  />
-                  <SourceCard
-                    selected={restoreType === "partial"}
-                    title="Partial Restore"
-                    description="Restore only the items you select below."
-                    icon={<Database className="h-5 w-5" />}
-                    onSelect={() => setRestoreType("partial")}
-                  />
-                </div>
-              </div>
+              <p className="mt-1 text-sm text-slate-500">
+                This restore replaces the entire current database with the selected backup.
+              </p>
 
               <div className="mt-5 max-w-md">
                 <label className="mb-1.5 block text-sm font-semibold text-slate-700">
@@ -695,43 +713,12 @@ export default function BackupRestorePanel({
                 <DropdownSelect
                   value={environment}
                   onChange={(value) => setEnvironment((value || "production") as RestoreEnvironment)}
-                  options={environmentOptions}
+                  options={Object.entries(environmentLabels).map(([value, label]) => ({
+                    value,
+                    label,
+                  }))}
                   aria-label="Restore to Environment"
                 />
-              </div>
-
-              <div className="mt-5 space-y-2">
-                <div className="text-sm font-semibold text-slate-700">Include</div>
-                <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={includeDatabase}
-                    disabled={restoreType === "full"}
-                    onChange={(event) => setIncludeDatabase(event.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 accent-[var(--color-active-menu)]"
-                  />
-                  Database
-                </label>
-                <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={includeFiles}
-                    disabled={restoreType === "full"}
-                    onChange={(event) => setIncludeFiles(event.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 accent-[var(--color-active-menu)]"
-                  />
-                  Files
-                </label>
-                <label className="flex items-center gap-2 text-sm font-semibold text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={includeConfig}
-                    disabled={restoreType === "full"}
-                    onChange={(event) => setIncludeConfig(event.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 accent-[var(--color-active-menu)]"
-                  />
-                  Configurations
-                </label>
               </div>
 
               <label className="mt-5 flex items-start gap-2 text-sm font-semibold text-slate-700">
@@ -750,7 +737,7 @@ export default function BackupRestorePanel({
             <section className="rounded-[22px] border border-slate-200 bg-white p-5 shadow-[0_10px_30px_rgba(15,23,42,0.04)] sm:p-6">
               <h3 className="text-base font-bold text-slate-900">Confirm & Restore</h3>
               <p className="mt-1 text-sm text-slate-500">
-                Review the restore plan. This mockup does not change live data.
+                Review the restore plan before applying it to the selected environment.
               </p>
 
               {restoreComplete ? (
@@ -763,7 +750,7 @@ export default function BackupRestorePanel({
                       <div className="text-base font-bold text-slate-900">Restore completed</div>
                       <p className="mt-1 text-sm text-slate-600">
                         {selected?.name} was restored to{" "}
-                        {environment === "production" ? "Production" : "Staging"}. No live data was changed.
+                        {environmentLabels[environment]}.
                       </p>
                       <button
                         type="button"
@@ -779,13 +766,11 @@ export default function BackupRestorePanel({
                 <>
                   <dl className="mt-5 divide-y divide-slate-100 rounded-2xl border border-slate-200 px-4">
                     <SummaryRow label="Backup">{selected?.name ?? "None selected"}</SummaryRow>
-                    <SummaryRow label="Restore Type">
-                      {restoreType === "full" ? "Full Restore" : "Partial Restore"}
-                    </SummaryRow>
+                    <SummaryRow label="Restore Type">Full Restore</SummaryRow>
                     <SummaryRow label="Environment">
-                      {environment === "production" ? "Production" : "Staging"}
+                      {environmentLabels[environment]}
                     </SummaryRow>
-                    <SummaryRow label="Include">{includeLabel}</SummaryRow>
+                    <SummaryRow label="Scope">Entire database</SummaryRow>
                     <SummaryRow label="Safety backup">
                       {createSafetyBackup ? "Create before restore" : "Skipped"}
                     </SummaryRow>
@@ -833,9 +818,7 @@ export default function BackupRestorePanel({
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="font-bold text-slate-900">{selected.name}</div>
-                    <div className="text-xs text-slate-500">
-                      {selected.type === "Full" ? "Full Backup" : "Incremental Backup"}
-                    </div>
+                    <div className="text-xs text-slate-500">Full Backup</div>
                   </div>
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-2 py-0.5 text-xs font-bold text-[var(--color-success)]">
                     <span className="h-1.5 w-1.5 rounded-full bg-[var(--color-success)]" />
@@ -860,15 +843,13 @@ export default function BackupRestorePanel({
             <div className="mt-4">
               <div className="text-xs font-bold uppercase tracking-[0.08em] text-slate-400">Restore Options</div>
               <dl className="mt-2 divide-y divide-slate-100">
-                <SummaryRow label="Restore Type">
-                  {restoreType === "full" ? "Full Restore" : "Partial Restore"}
-                </SummaryRow>
+                <SummaryRow label="Restore Type">Full Restore</SummaryRow>
                 <SummaryRow label="Restore to Environment">
                   <span className="inline-flex rounded-full bg-violet-50 px-2.5 py-0.5 text-xs font-bold text-violet-600">
-                    {environment === "production" ? "Production" : "Staging"}
+                    {environmentLabels[environment]}
                   </span>
                 </SummaryRow>
-                <SummaryRow label="Include">{includeLabel}</SummaryRow>
+                <SummaryRow label="Scope">Entire database</SummaryRow>
               </dl>
             </div>
 
@@ -895,18 +876,17 @@ export default function BackupRestorePanel({
               {step === 1 ? (
                 <button
                   type="button"
-                  disabled={!canContinueFromStep1}
-                  onClick={() => setStep(2)}
+                  disabled={!canContinueFromStep1 || isImporting}
+                  onClick={() => void continueFromSelection()}
                   className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[var(--color-active-menu)] px-4 text-sm font-semibold text-white disabled:opacity-50"
                 >
-                  Configure Restore
+                  {isImporting ? "Uploading..." : "Configure Restore"}
                   <ArrowRight className="h-4 w-4" />
                 </button>
               ) : null}
               {step === 2 ? (
                 <button
                   type="button"
-                  disabled={!includeDatabase && !includeFiles && !includeConfig}
                   onClick={() => setStep(3)}
                   className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[var(--color-active-menu)] px-4 text-sm font-semibold text-white disabled:opacity-50"
                 >
@@ -918,7 +898,7 @@ export default function BackupRestorePanel({
                 <button
                   type="button"
                   disabled={!acknowledged || isRestoring}
-                  onClick={startRestore}
+                  onClick={() => void startRestore()}
                   className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[var(--color-active-menu)] px-4 text-sm font-semibold text-white disabled:opacity-50"
                 >
                   <RotateCcw className="h-4 w-4" />

@@ -9,6 +9,7 @@ import { mkdir, readdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PrismaService } from '../prisma/prisma.service';
 import { ActivityService } from '../activity/activity.service';
+import { OrganizationSettingsService } from '../organization-settings/organization-settings.service';
 import { RolesPermissionsService } from '../roles-permissions/roles-permissions.service';
 import { UserActivityKind } from '@prisma/client';
 
@@ -48,6 +49,7 @@ const avatarMimeExtensions: Record<string, string> = {
 const preferenceKeys = [
   'theme',
   'primaryColor',
+  'sidebarStyle',
   'fontSize',
   'compactMode',
   'reduceMotion',
@@ -97,6 +99,7 @@ export class UsersService {
     private readonly prisma: PrismaService,
     private readonly rolesPermissionsService: RolesPermissionsService,
     private readonly activityService: ActivityService,
+    private readonly organizationSettings: OrganizationSettingsService,
   ) {}
 
   async listUsers(query: ListUsersQuery) {
@@ -366,7 +369,7 @@ export class UsersService {
       }
     }
 
-    const password = this.readSecurePassword(body.password, 'password');
+    const password = await this.readSecurePassword(body.password, 'password');
     const mustChangePassword =
       typeof body.mustChangePassword === 'boolean'
         ? body.mustChangePassword
@@ -480,6 +483,7 @@ export class UsersService {
       lastLoginAt: user.lastLoginAt,
       avatarUrl: user.avatarUrl,
       preferences: user.preferences,
+      mfaEmailEnabled: user.mfaEmailEnabled,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
     };
@@ -578,7 +582,7 @@ export class UsersService {
     return {
       email: this.readRequiredEmail(body.email),
       username: this.readRequiredString(body.username, 'username'),
-      password: this.readSecurePassword(body.password, 'password'),
+      password: await this.readSecurePassword(body.password, 'password'),
       firstName: this.readRequiredString(body.firstName, 'firstName'),
       lastName: this.readRequiredString(body.lastName, 'lastName'),
       preferredName: this.parseOptionalText(body.preferredName),
@@ -910,19 +914,30 @@ export class UsersService {
     return normalized;
   }
 
-  private readSecurePassword(value: unknown, fieldName: string) {
+  private async readSecurePassword(value: unknown, fieldName: string) {
+    const policy = (await this.organizationSettings.getSecuritySettings()).password;
+    const minLength = Number.parseInt(policy.minLength, 10) || 8;
     const password = this.readRequiredString(value, fieldName, {
-      minLength: 8,
+      minLength,
     });
 
-    const hasLower = /[a-z]/.test(password);
-    const hasUpper = /[A-Z]/.test(password);
-    const hasNumber = /\d/.test(password);
-    const hasSpecial = /[^A-Za-z0-9]/.test(password);
+    const missing: string[] = [];
+    if (policy.lowercase && !/[a-z]/.test(password)) {
+      missing.push('a lowercase letter');
+    }
+    if (policy.uppercase && !/[A-Z]/.test(password)) {
+      missing.push('an uppercase letter');
+    }
+    if (policy.numbers && !/\d/.test(password)) {
+      missing.push('a number');
+    }
+    if (policy.special && !/[^A-Za-z0-9]/.test(password)) {
+      missing.push('a special character');
+    }
 
-    if (!hasLower || !hasUpper || !hasNumber || !hasSpecial) {
+    if (missing.length > 0) {
       throw new BadRequestException(
-        `${fieldName} must include uppercase, lowercase, a number, and a special character.`,
+        `${fieldName} must include ${missing.join(', ')}.`,
       );
     }
 

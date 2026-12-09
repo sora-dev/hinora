@@ -11,7 +11,13 @@ import {
   Printer,
 } from "lucide-react";
 import { DateRangePopover } from "./reports-date-range";
-import { catalogReports, formatDateRange, type ReportId } from "./reports-data";
+import {
+  catalogReports,
+  fetchCatalogSummary,
+  formatDateRange,
+  type CatalogSummary,
+  type ReportId,
+} from "./reports-data";
 
 function cx(...classes: Array<string | false | null | undefined>) {
   return classes.filter(Boolean).join(" ");
@@ -37,6 +43,30 @@ export function ReportsCatalog({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const rangeRef = useRef<HTMLDivElement | null>(null);
   const rangeLabel = formatDateRange(from, to);
+  const [summary, setSummary] = useState<CatalogSummary | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function load() {
+      try {
+        const next = await fetchCatalogSummary(from, to);
+        if (!cancelled) setSummary(next);
+      } catch {
+        if (!cancelled) setSummary(null);
+      }
+    }
+    void load();
+    const timer = window.setInterval(() => void load(), 30_000);
+    function onVisible() {
+      if (document.visibilityState === "visible") void load();
+    }
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [from, to]);
 
   useEffect(() => {
     function handlePointerDown(event: MouseEvent) {
@@ -58,14 +88,21 @@ export function ReportsCatalog({
             </span>
             <div>
               <p className="text-lg font-extrabold tracking-tight text-slate-900">
-                {catalogReports.length} Reports Available
+                {summary?.reportCount ?? catalogReports.length} Reports Available
               </p>
-              <p className="mt-0.5 text-sm text-slate-500">Select a report below to view or export.</p>
+              <p className="mt-0.5 text-sm text-slate-500">
+                Select a report below to view or export.
+                {summary?.generatedAt ? (
+                  <span className="ml-1 text-slate-400">
+                    Live activity through {new Date(summary.generatedAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}.
+                  </span>
+                ) : null}
+              </p>
             </div>
           </div>
           <div className="flex items-end justify-end gap-4 self-end sm:self-auto">
-            <MiniBarChart />
-            <MiniDonut />
+            <MiniBarChart days={summary?.activityByDay ?? []} />
+            <MiniDonut slices={summary?.libraryMix ?? []} />
           </div>
         </div>
       </section>
@@ -196,42 +233,70 @@ export function ReportsCatalog({
   );
 }
 
-function MiniBarChart() {
-  const bars = [22, 38, 28, 52, 34, 62, 44];
+const DONUT_COLORS = ["#7c3aed", "var(--color-active-menu)", "#22d3ee", "#93c5fd"];
+
+function MiniBarChart({ days }: { days: Array<{ date: string; label: string; count: number }> }) {
+  const values = days.length > 0 ? days.map((day) => day.count) : [0, 0, 0, 0, 0, 0, 0];
+  const max = Math.max(1, ...values);
+  const peak = Math.max(...values, 0);
   return (
-    <svg viewBox="0 0 92 52" className="h-[52px] w-[92px]" aria-hidden>
-      {bars.map((height, index) => (
-        <rect
-          key={index}
-          x={index * 13 + 2}
-          y={52 - height}
-          width="9"
-          height={height}
-          rx="2"
-          className={index === 5 ? "fill-[var(--color-active-menu)]" : "fill-sky-200"}
-        />
-      ))}
+    <svg
+      viewBox="0 0 92 52"
+      className="h-[52px] w-[92px]"
+      role="img"
+      aria-label={`Activity for the last ${values.length} days`}
+    >
+      {values.map((count, index) => {
+        const height = Math.max(3, Math.round((count / max) * 48));
+        return (
+          <rect
+            key={days[index]?.date ?? index}
+            x={index * 13 + 2}
+            y={52 - height}
+            width="9"
+            height={height}
+            rx="2"
+            className={count === peak && peak > 0 ? "fill-[var(--color-active-menu)]" : "fill-sky-200"}
+          >
+            <title>
+              {days[index]?.label ?? `Day ${index + 1}`}: {count} events
+            </title>
+          </rect>
+        );
+      })}
     </svg>
   );
 }
 
-function MiniDonut() {
+function MiniDonut({ slices }: { slices: Array<{ key: string; label: string; count: number }> }) {
   const radius = 16;
   const circumference = 2 * Math.PI * radius;
-  const segments = [
-    { color: "#7c3aed", length: circumference * 0.28 },
-    { color: "var(--color-active-menu)", length: circumference * 0.3 },
-    { color: "#22d3ee", length: circumference * 0.22 },
-    { color: "#93c5fd", length: circumference * 0.2 },
-  ];
+  const total = slices.reduce((sum, slice) => sum + slice.count, 0);
+  const segments =
+    total > 0
+      ? slices.map((slice, index) => ({
+          ...slice,
+          color: DONUT_COLORS[index % DONUT_COLORS.length],
+          length: circumference * (slice.count / total),
+        }))
+      : [{ key: "empty", label: "No policies", color: "#e2e8f0", length: circumference, count: 0 }];
 
   return (
-    <svg viewBox="0 0 48 48" className="h-12 w-12" aria-hidden>
+    <svg
+      viewBox="0 0 48 48"
+      className="h-12 w-12"
+      role="img"
+      aria-label={
+        total > 0
+          ? slices.map((slice) => `${slice.label} ${slice.count}`).join(", ")
+          : "No policies in the library yet"
+      }
+    >
       {segments.map((segment, index) => {
         const offset = segments.slice(0, index).reduce((sum, item) => sum + item.length, 0);
         return (
           <circle
-            key={segment.color}
+            key={segment.key}
             cx="24"
             cy="24"
             r={radius}
@@ -241,7 +306,11 @@ function MiniDonut() {
             strokeDasharray={`${segment.length} ${circumference - segment.length}`}
             strokeDashoffset={-offset}
             transform="rotate(-90 24 24)"
-          />
+          >
+            <title>
+              {segment.label}: {segment.count}
+            </title>
+          </circle>
         );
       })}
       <circle cx="24" cy="24" r="8" fill="white" />

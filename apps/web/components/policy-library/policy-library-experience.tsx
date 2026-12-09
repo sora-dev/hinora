@@ -27,6 +27,9 @@ import { ModuleGuide } from "../dashboard/module-guide";
 import { getApiBaseUrl } from "../../lib/api-base-url";
 import { getSessionUserIdentity } from "../dashboard/session";
 import { fetchBookmarkIds, togglePolicyBookmark } from "../bookmarks/bookmarks-data";
+import { getAskHinoraHref } from "../dashboard/navigation";
+import { useHinoraAiAssistantEnabled } from "../../lib/system-settings";
+import { ItSupportButton } from "../dashboard/it-support-dialog";
 
 type PolicyStatus = "DRAFT" | "UNDER_REVIEW" | "PUBLISHED" | "ARCHIVED";
 type PolicyType = "POLICY" | "GUIDELINE" | "PROCEDURE";
@@ -326,6 +329,7 @@ export default function PolicyLibraryExperience({
   const [isCategoriesLoading, setIsCategoriesLoading] = useState(true);
   const [isPoliciesLoading, setIsPoliciesLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
+  const assistantEnabled = useHinoraAiAssistantEnabled();
   const [bookmarkedIds, setBookmarkedIds] = useState<Set<string>>(new Set());
   const [resolvedApiBaseUrl, setResolvedApiBaseUrl] = useState(
     getApiBaseCandidates()[0],
@@ -892,22 +896,22 @@ export default function PolicyLibraryExperience({
 
               <DashboardPanel title="Need Help?" className="space-y-4">
                 <p className="text-sm leading-6 text-slate-500">
-                  Can&apos;t find what you&apos;re looking for? Ask Hinora or contact support.
+                  Can&apos;t find what you&apos;re looking for?
+                  {assistantEnabled ? " Ask Hinora or contact support." : " Contact support."}
                 </p>
-                <button
-                  type="button"
-                  className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-blue-50 text-sm font-semibold text-[var(--color-active-menu)]"
-                >
-                  <Bot className="h-4.5 w-4.5" />
-                  <span>Ask Hinora</span>
-                </button>
-                <button
-                  type="button"
-                  className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700"
-                >
+                {assistantEnabled ? (
+                  <Link
+                    href={getAskHinoraHref(mode)}
+                    className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-blue-50 text-sm font-semibold text-[var(--color-active-menu)]"
+                  >
+                    <Bot className="h-4.5 w-4.5" />
+                    <span>Ask Hinora</span>
+                  </Link>
+                ) : null}
+                <ItSupportButton className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white text-sm font-semibold text-slate-700">
                   <Headphones className="h-4.5 w-4.5" />
                   <span>Contact Support</span>
-                </button>
+                </ItSupportButton>
               </DashboardPanel>
             </div>
           </div>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Check,
   CircleHelp,
@@ -16,38 +16,17 @@ import {
   X,
 } from "lucide-react";
 import { DropdownSelect } from "../ui/dropdown-select";
+import {
+  allDocumentFileTypes,
+  defaultDocumentSettings,
+  fetchDocumentSettings,
+  normalizeDocumentSettings,
+  persistDocumentSettings,
+  type DocumentFileType,
+  type DocumentSettings,
+} from "../../lib/document-settings";
 
-type FileType = "PDF" | "DOC" | "DOCX" | "XLSX" | "PPTX" | "TXT" | "JPG" | "PNG";
-
-type DocumentSettings = {
-  maxFileSize: string;
-  allowedTypes: FileType[];
-  versionRetention: string;
-  retentionPeriod: string;
-  autoProcessing: boolean;
-  storageLocation: string;
-  encryptDocuments: boolean;
-  scanMalware: boolean;
-  restrictDownload: boolean;
-  watermarkDocuments: boolean;
-  auditAccess: boolean;
-};
-
-const allFileTypes: FileType[] = ["PDF", "DOC", "DOCX", "XLSX", "PPTX", "TXT", "JPG", "PNG"];
-
-const defaultDocumentSettings: DocumentSettings = {
-  maxFileSize: "100",
-  allowedTypes: [...allFileTypes],
-  versionRetention: "10",
-  retentionPeriod: "7y",
-  autoProcessing: true,
-  storageLocation: "supabase",
-  encryptDocuments: true,
-  scanMalware: true,
-  restrictDownload: true,
-  watermarkDocuments: false,
-  auditAccess: true,
-};
+const allFileTypes = allDocumentFileTypes;
 
 const fileSizeOptions = [
   { value: "25", label: "25 MB" },
@@ -102,12 +81,14 @@ function CardHeading({
   description,
   editing,
   onToggleEdit,
+  disabled,
 }: {
   icon: ReactNode;
   title: string;
   description: string;
   editing: boolean;
   onToggleEdit: () => void;
+  disabled?: boolean;
 }) {
   return (
     <div className="flex items-start justify-between gap-3">
@@ -123,7 +104,8 @@ function CardHeading({
       <button
         type="button"
         onClick={onToggleEdit}
-        className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+        disabled={disabled}
+        className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
       >
         <Pencil className="h-3.5 w-3.5" />
         {editing ? "Done" : "Edit"}
@@ -190,6 +172,8 @@ export default function SettingsDocumentsTab() {
   const [editingProcessing, setEditingProcessing] = useState(false);
   const [editingStorage, setEditingStorage] = useState(false);
   const [editingSecurity, setEditingSecurity] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
 
   const isDirty = useMemo(
     () => JSON.stringify(settings) !== JSON.stringify(savedSettings),
@@ -199,11 +183,42 @@ export default function SettingsDocumentsTab() {
   const unusedTypes = allFileTypes.filter((type) => !settings.allowedTypes.includes(type));
 
   function update<K extends keyof DocumentSettings>(key: K, value: DocumentSettings[K]) {
-    setSettings((current) => ({ ...current, [key]: value }));
+    setSettings((current) => normalizeDocumentSettings({ ...current, [key]: value }));
     setBanner(null);
   }
 
-  function removeType(type: FileType) {
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadSettings() {
+      try {
+        const stored = await fetchDocumentSettings();
+        if (cancelled) {
+          return;
+        }
+        setSettings(stored);
+        setSavedSettings(stored);
+      } catch (error) {
+        if (!cancelled) {
+          setBanner({
+            type: "error",
+            text: error instanceof Error ? error.message : "Unable to load document settings.",
+          });
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    void loadSettings();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  function removeType(type: DocumentFileType) {
     if (settings.allowedTypes.length <= 1) {
       setBanner({ type: "error", text: "Keep at least one allowed file type." });
       return;
@@ -215,33 +230,61 @@ export default function SettingsDocumentsTab() {
   }
 
   function addType(type: string) {
-    if (!type || settings.allowedTypes.includes(type as FileType)) return;
-    update("allowedTypes", [...settings.allowedTypes, type as FileType]);
+    if (!type || settings.allowedTypes.includes(type as DocumentFileType)) return;
+    update("allowedTypes", [...settings.allowedTypes, type as DocumentFileType]);
   }
 
-  function saveChanges() {
+  async function saveChanges() {
     if (settings.allowedTypes.length === 0) {
       setBanner({ type: "error", text: "Select at least one allowed file type." });
       return;
     }
-    setSavedSettings(settings);
-    setEditingUpload(false);
-    setEditingRetention(false);
-    setEditingProcessing(false);
-    setEditingStorage(false);
-    setEditingSecurity(false);
-    setBanner({ type: "success", text: "Document settings saved successfully." });
+
+    setIsSaving(true);
+    setBanner(null);
+
+    try {
+      const saved = await persistDocumentSettings(settings);
+      setSettings(saved);
+      setSavedSettings(saved);
+      setEditingUpload(false);
+      setEditingRetention(false);
+      setEditingProcessing(false);
+      setEditingStorage(false);
+      setEditingSecurity(false);
+      setBanner({ type: "success", text: "Document settings saved to the database." });
+    } catch (error) {
+      setBanner({
+        type: "error",
+        text: error instanceof Error ? error.message : "Unable to save document settings.",
+      });
+    } finally {
+      setIsSaving(false);
+    }
   }
 
-  function resetToDefault() {
-    setSettings(defaultDocumentSettings);
-    setSavedSettings(defaultDocumentSettings);
-    setEditingUpload(false);
-    setEditingRetention(false);
-    setEditingProcessing(false);
-    setEditingStorage(false);
-    setEditingSecurity(false);
+  async function resetToDefault() {
+    setIsSaving(true);
     setBanner(null);
+
+    try {
+      const saved = await persistDocumentSettings(defaultDocumentSettings);
+      setSettings(saved);
+      setSavedSettings(saved);
+      setEditingUpload(false);
+      setEditingRetention(false);
+      setEditingProcessing(false);
+      setEditingStorage(false);
+      setEditingSecurity(false);
+      setBanner({ type: "success", text: "Document settings reset to default." });
+    } catch (error) {
+      setBanner({
+        type: "error",
+        text: error instanceof Error ? error.message : "Unable to reset document settings.",
+      });
+    } finally {
+      setIsSaving(false);
+    }
   }
 
   return (
@@ -281,6 +324,7 @@ export default function SettingsDocumentsTab() {
           title="File Upload & Type Settings"
           description="Define file size limits and allowed file types."
           editing={editingUpload}
+          disabled={isLoading || isSaving}
           onToggleEdit={() => setEditingUpload((current) => !current)}
         />
         <div className="mt-5 grid gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
@@ -345,6 +389,7 @@ export default function SettingsDocumentsTab() {
             title="Version & Retention Settings"
             description="Control how long document versions are kept."
             editing={editingRetention}
+            disabled={isLoading || isSaving}
             onToggleEdit={() => setEditingRetention((current) => !current)}
           />
           <div className="mt-5 space-y-4">
@@ -383,6 +428,7 @@ export default function SettingsDocumentsTab() {
             title="Document Processing"
             description="AI processing for uploaded policy files."
             editing={editingProcessing}
+            disabled={isLoading || isSaving}
             onToggleEdit={() => setEditingProcessing((current) => !current)}
           />
           <div className="mt-5">
@@ -403,6 +449,7 @@ export default function SettingsDocumentsTab() {
             title="Storage Settings"
             description="Choose where uploaded documents are stored."
             editing={editingStorage}
+            disabled={isLoading || isSaving}
             onToggleEdit={() => setEditingStorage((current) => !current)}
           />
           <div className="mt-5 space-y-4">
@@ -440,6 +487,7 @@ export default function SettingsDocumentsTab() {
           title="Document Security & Access"
           description="Configure document security and access defaults."
           editing={editingSecurity}
+          disabled={isLoading || isSaving}
           onToggleEdit={() => setEditingSecurity((current) => !current)}
         />
         <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
@@ -493,20 +541,21 @@ export default function SettingsDocumentsTab() {
       <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
         <button
           type="button"
-          onClick={resetToDefault}
-          className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+          onClick={() => void resetToDefault()}
+          disabled={isLoading || isSaving}
+          className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <RotateCcw className="h-4 w-4" />
           Reset to Default
         </button>
         <button
           type="button"
-          onClick={saveChanges}
-          disabled={!isDirty}
+          onClick={() => void saveChanges()}
+          disabled={!isDirty || isLoading || isSaving}
           className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[var(--color-active-menu)] px-4 text-sm font-semibold text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <Save className="h-4 w-4" />
-          Save Changes
+          {isSaving ? "Saving..." : "Save Changes"}
         </button>
       </div>
     </div>

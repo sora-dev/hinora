@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Check,
   Clock3,
@@ -19,53 +19,16 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { DropdownSelect } from "../ui/dropdown-select";
-
-type MfaPolicy = "admins" | "all" | "optional";
-type IpPolicy = "any" | "whitelist";
-type AuthMethod = "email" | "google" | "microsoft" | "totp";
-
-type PasswordPolicy = {
-  minLength: string;
-  uppercase: boolean;
-  lowercase: boolean;
-  numbers: boolean;
-  special: boolean;
-  expiration: string;
-};
-
-type SecuritySettings = {
-  password: PasswordPolicy;
-  sessionTimeout: string;
-  maxLoginAttempts: string;
-  lockoutDuration: string;
-  maxConcurrentSessions: string;
-  mfaPolicy: MfaPolicy;
-  authMethods: Record<AuthMethod, boolean>;
-  ipPolicy: IpPolicy;
-};
-
-const defaultSecuritySettings: SecuritySettings = {
-  password: {
-    minLength: "8",
-    uppercase: true,
-    lowercase: true,
-    numbers: true,
-    special: true,
-    expiration: "90",
-  },
-  sessionTimeout: "30",
-  maxLoginAttempts: "5",
-  lockoutDuration: "15",
-  maxConcurrentSessions: "2",
-  mfaPolicy: "admins",
-  authMethods: {
-    email: true,
-    google: true,
-    microsoft: true,
-    totp: true,
-  },
-  ipPolicy: "any",
-};
+import {
+  defaultSecuritySettings,
+  fetchSecuritySettings,
+  normalizeSecuritySettings,
+  persistSecuritySettings,
+  type AuthMethod,
+  type MfaPolicy,
+  type PasswordPolicy,
+  type SecuritySettings,
+} from "../../lib/security-settings";
 
 const timeoutOptions = [
   { value: "15", label: "15 minutes" },
@@ -113,40 +76,36 @@ const mfaOptions: Array<{ value: MfaPolicy; label: string; description: string }
   {
     value: "admins",
     label: "Required for Administrators only",
-    description: "MFA is required for all administrator accounts",
+    description: "Administrators must enter an email code after their password",
   },
   {
     value: "all",
     label: "Required for all users",
-    description: "MFA is required for all user accounts",
+    description: "Everyone must enter an email code after their password",
   },
   {
     value: "optional",
     label: "Optional for all users",
-    description: "Users can enable MFA voluntarily",
+    description: "Users can turn on email codes from Profile → Security",
   },
 ];
 
-const authMethodOptions: Array<{ id: AuthMethod; label: string; description: string }> = [
+const authMethodOptions: Array<{
+  id: AuthMethod;
+  label: string;
+  description: string;
+  required?: boolean;
+}> = [
   {
     id: "email",
     label: "Email & Password",
     description: "Standard email and password login",
-  },
-  {
-    id: "google",
-    label: "Google Workspace",
-    description: "Sign in with Google account",
-  },
-  {
-    id: "microsoft",
-    label: "Microsoft 365",
-    description: "Sign in with Microsoft account",
+    required: true,
   },
   {
     id: "totp",
     label: "Authenticator App (TOTP)",
-    description: "Time-based one-time password",
+    description: "Not used yet. MFA currently emails a one-time code from your mail server.",
   },
 ];
 
@@ -222,20 +181,23 @@ function CheckboxOption({
   checked,
   label,
   description,
+  disabled,
   onChange,
 }: {
   checked: boolean;
   label: string;
   description: string;
+  disabled?: boolean;
   onChange: (checked: boolean) => void;
 }) {
   return (
-    <label className="flex cursor-pointer items-start gap-3 rounded-xl px-1 py-2">
+    <label className={cx("flex items-start gap-3 rounded-xl px-1 py-2", disabled ? "cursor-default" : "cursor-pointer")}>
       <input
         type="checkbox"
         checked={checked}
+        disabled={disabled}
         onChange={(event) => onChange(event.target.checked)}
-        className="mt-1 h-4 w-4 rounded border-slate-300 accent-[var(--color-active-menu)]"
+        className="mt-1 h-4 w-4 rounded border-slate-300 accent-[var(--color-active-menu)] disabled:opacity-70"
       />
       <span>
         <span className="block text-sm font-semibold text-slate-800">{label}</span>
@@ -264,6 +226,39 @@ export default function SettingsSecurityTab() {
   const [savedSettings, setSavedSettings] = useState<SecuritySettings>(defaultSecuritySettings);
   const [editingPolicy, setEditingPolicy] = useState(false);
   const [banner, setBanner] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadSettings() {
+      try {
+        const stored = await fetchSecuritySettings();
+        if (cancelled) {
+          return;
+        }
+        setSettings(stored);
+        setSavedSettings(stored);
+      } catch (error) {
+        if (!cancelled) {
+          setBanner({
+            type: "error",
+            text: error instanceof Error ? error.message : "Unable to load security settings.",
+          });
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
+      }
+    }
+
+    void loadSettings();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const isDirty = useMemo(
     () => JSON.stringify(settings) !== JSON.stringify(savedSettings),
@@ -271,37 +266,66 @@ export default function SettingsSecurityTab() {
   );
 
   function update<K extends keyof SecuritySettings>(key: K, value: SecuritySettings[K]) {
-    setSettings((current) => ({ ...current, [key]: value }));
+    setSettings((current) => normalizeSecuritySettings({ ...current, [key]: value }));
     setBanner(null);
   }
 
   function updatePassword<K extends keyof PasswordPolicy>(key: K, value: PasswordPolicy[K]) {
-    setSettings((current) => ({
-      ...current,
-      password: { ...current.password, [key]: value },
-    }));
+    setSettings((current) =>
+      normalizeSecuritySettings({
+        ...current,
+        password: { ...current.password, [key]: value },
+      }),
+    );
     setBanner(null);
   }
 
-  function saveChanges() {
-    if (!settings.authMethods.email && !settings.authMethods.google && !settings.authMethods.microsoft) {
+  async function saveChanges() {
+    if (!settings.authMethods.email) {
       setBanner({
         type: "error",
-        text: "Keep at least one sign-in method enabled.",
+        text: "Email & Password must stay enabled.",
       });
       return;
     }
 
-    setSavedSettings(settings);
-    setEditingPolicy(false);
-    setBanner({ type: "success", text: "Security settings saved successfully." });
+    setIsSaving(true);
+    setBanner(null);
+
+    try {
+      const saved = await persistSecuritySettings(settings);
+      setSettings(saved);
+      setSavedSettings(saved);
+      setEditingPolicy(false);
+      setBanner({ type: "success", text: "Security settings saved to the database." });
+    } catch (error) {
+      setBanner({
+        type: "error",
+        text: error instanceof Error ? error.message : "Unable to save security settings.",
+      });
+    } finally {
+      setIsSaving(false);
+    }
   }
 
-  function resetToDefault() {
-    setSettings(defaultSecuritySettings);
-    setSavedSettings(defaultSecuritySettings);
-    setEditingPolicy(false);
+  async function resetToDefault() {
+    setIsSaving(true);
     setBanner(null);
+
+    try {
+      const saved = await persistSecuritySettings(defaultSecuritySettings);
+      setSettings(saved);
+      setSavedSettings(saved);
+      setEditingPolicy(false);
+      setBanner({ type: "success", text: "Security settings reset to default." });
+    } catch (error) {
+      setBanner({
+        type: "error",
+        text: error instanceof Error ? error.message : "Unable to reset security settings.",
+      });
+    } finally {
+      setIsSaving(false);
+    }
   }
 
   const passwordRules = [
@@ -544,10 +568,12 @@ export default function SettingsSecurityTab() {
                 checked={settings.authMethods[option.id]}
                 label={option.label}
                 description={option.description}
+                disabled={option.required || isLoading || isSaving}
                 onChange={(checked) =>
                   update("authMethods", {
                     ...settings.authMethods,
-                    [option.id]: checked,
+                    email: true,
+                    [option.id]: option.required ? true : checked,
                   })
                 }
               />
@@ -598,20 +624,21 @@ export default function SettingsSecurityTab() {
       <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
         <button
           type="button"
-          onClick={resetToDefault}
-          className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+          onClick={() => void resetToDefault()}
+          disabled={isLoading || isSaving}
+          className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <RotateCcw className="h-4 w-4" />
           Reset to Default
         </button>
         <button
           type="button"
-          onClick={saveChanges}
-          disabled={!isDirty}
+          onClick={() => void saveChanges()}
+          disabled={!isDirty || isLoading || isSaving}
           className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[var(--color-active-menu)] px-4 text-sm font-semibold text-white transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <Save className="h-4 w-4" />
-          Save Changes
+          {isSaving ? "Saving..." : "Save Changes"}
         </button>
       </div>
     </div>

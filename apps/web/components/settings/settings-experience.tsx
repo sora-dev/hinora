@@ -28,6 +28,7 @@ import {
 } from "../../lib/organization-settings";
 import SettingsSecurityTab from "./settings-security-tab";
 import SettingsDocumentsTab from "./settings-documents-tab";
+import SettingsSystemTab from "./settings-system-tab";
 import SettingsBackupTab from "./settings-backup-tab";
 
 type SettingsTab = "general" | "security" | "documents" | "system" | "backup";
@@ -157,39 +158,6 @@ function TextAreaField({
       />
       {hint ? <p className="mt-1.5 text-xs text-slate-500">{hint}</p> : null}
     </div>
-  );
-}
-
-function PlaceholderPanel({
-  title,
-  description,
-  items,
-}: {
-  title: string;
-  description: string;
-  items: Array<{ label: string; value: string }>;
-}) {
-  return (
-    <section className="rounded-[22px] border border-slate-200 bg-white p-6 shadow-[0_10px_30px_rgba(15,23,42,0.04)] sm:p-7">
-      <h2 className="text-xl font-bold text-slate-900">{title}</h2>
-      <p className="mt-1 text-sm text-slate-500">{description}</p>
-      <div className="mt-6 grid gap-3 sm:grid-cols-2">
-        {items.map((item) => (
-          <div
-            key={item.label}
-            className="rounded-2xl border border-slate-200 bg-slate-50/70 px-4 py-3"
-          >
-            <div className="text-xs font-bold uppercase tracking-[0.08em] text-slate-400">
-              {item.label}
-            </div>
-            <div className="mt-1 text-sm font-semibold text-slate-800">{item.value}</div>
-          </div>
-        ))}
-      </div>
-      <p className="mt-5 text-sm text-slate-500">
-        This tab is a mockup. Values are sample defaults and are not saved to the database yet.
-      </p>
-    </section>
   );
 }
 
@@ -573,20 +541,7 @@ export default function SettingsExperience() {
 
         {activeTab === "documents" ? <SettingsDocumentsTab /> : null}
 
-        {activeTab === "system" ? (
-          <PlaceholderPanel
-            title="System Settings"
-            description="Manage platform behavior, AI features, and maintenance windows."
-            items={[
-              { label: "Maintenance mode", value: "Off" },
-              { label: "Hinora AI assistant", value: "Enabled" },
-              { label: "AI policy analysis", value: "Enabled" },
-              { label: "System email sender", value: "noreply@hinora.com" },
-              { label: "Audit log retention", value: "24 months" },
-              { label: "Environment", value: "Production" },
-            ]}
-          />
-        ) : null}
+        {activeTab === "system" ? <SettingsSystemTab /> : null}
 
         {activeTab === "backup" ? <SettingsBackupTab /> : null}
 

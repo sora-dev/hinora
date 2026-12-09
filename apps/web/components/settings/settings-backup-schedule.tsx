@@ -1,13 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   CalendarDays,
   ChevronLeft,
   ChevronRight,
   Database,
-  FileCog,
-  FileText,
   Info,
   MoreVertical,
   Pencil,
@@ -18,29 +16,21 @@ import {
 } from "lucide-react";
 import { DropdownSelect } from "../ui/dropdown-select";
 import { backupPageNumbers } from "./settings-backup-history";
+import {
+  createBackupSchedule,
+  deleteBackupSchedule,
+  fetchBackupSchedules,
+  updateBackupSchedule,
+  type BackupSchedule,
+  type BackupScheduleInput,
+} from "../../lib/backup-recovery";
 
-type ScheduleBackupType = "full" | "incremental" | "database" | "configuration";
 type ScheduleFrequency = "hourly" | "daily" | "weekly" | "monthly";
 type RetentionPolicy = "7" | "14" | "30" | "90" | "custom";
 type ScheduleDestination = "supabase" | "s3";
 type Weekday = "sunday" | "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday";
 
-type BackupSchedule = {
-  id: string;
-  name: string;
-  description: string;
-  backupType: ScheduleBackupType;
-  frequency: ScheduleFrequency;
-  weekday: Weekday;
-  time: string;
-  retentionPolicy: RetentionPolicy;
-  retentionLimit: number;
-  destination: ScheduleDestination;
-  enabled: boolean;
-  nextRun: string;
-};
-
-type ScheduleForm = Omit<BackupSchedule, "id" | "nextRun">;
+type ScheduleForm = BackupScheduleInput;
 
 const PAGE_SIZE = 6;
 
@@ -55,20 +45,6 @@ const emptyForm: ScheduleForm = {
   retentionLimit: 30,
   destination: "supabase",
   enabled: true,
-};
-
-const backupTypeOptions = [
-  { value: "full", label: "Full Backup" },
-  { value: "incremental", label: "Incremental Backup" },
-  { value: "database", label: "Database Only" },
-  { value: "configuration", label: "Configuration" },
-];
-
-const backupTypeHelp: Record<ScheduleBackupType, string> = {
-  full: "Back up the entire system including database, files, and configurations.",
-  incremental: "Back up only files and data that changed since the last backup.",
-  database: "Back up the database only.",
-  configuration: "Back up system configuration files only.",
 };
 
 const frequencyOptions = [
@@ -107,126 +83,14 @@ const retentionOptions = [
 ];
 
 const destinationOptions = [
-  { value: "supabase", label: "Supabase Storage (Primary)" },
-  { value: "s3", label: "AWS S3 (Secondary)" },
-];
-
-const initialSchedules: BackupSchedule[] = [
-  {
-    id: "sch-001",
-    name: "Daily Full Backup",
-    description: "Full system backup",
-    backupType: "full",
-    frequency: "daily",
-    weekday: "sunday",
-    time: "02:00",
-    retentionPolicy: "30",
-    retentionLimit: 30,
-    destination: "supabase",
-    enabled: true,
-    nextRun: "May 14, 2026 02:00 AM",
-  },
-  {
-    id: "sch-002",
-    name: "Hourly Incremental",
-    description: "Changed files since last backup",
-    backupType: "incremental",
-    frequency: "hourly",
-    weekday: "sunday",
-    time: "02:00",
-    retentionPolicy: "7",
-    retentionLimit: 24,
-    destination: "supabase",
-    enabled: true,
-    nextRun: "May 13, 2026 03:00 AM",
-  },
-  {
-    id: "sch-003",
-    name: "Weekly Full Backup",
-    description: "Weekly complete snapshot",
-    backupType: "full",
-    frequency: "weekly",
-    weekday: "sunday",
-    time: "01:00",
-    retentionPolicy: "90",
-    retentionLimit: 12,
-    destination: "s3",
-    enabled: true,
-    nextRun: "May 17, 2026 01:00 AM",
-  },
-  {
-    id: "sch-004",
-    name: "Database Nightly",
-    description: "Database only backup",
-    backupType: "database",
-    frequency: "daily",
-    weekday: "sunday",
-    time: "03:00",
-    retentionPolicy: "14",
-    retentionLimit: 14,
-    destination: "supabase",
-    enabled: true,
-    nextRun: "May 14, 2026 03:00 AM",
-  },
-  {
-    id: "sch-005",
-    name: "Configuration Snapshot",
-    description: "System configuration files",
-    backupType: "configuration",
-    frequency: "weekly",
-    weekday: "friday",
-    time: "23:00",
-    retentionPolicy: "30",
-    retentionLimit: 8,
-    destination: "supabase",
-    enabled: true,
-    nextRun: "May 15, 2026 11:00 PM",
-  },
-  {
-    id: "sch-006",
-    name: "Monthly Archive",
-    description: "Long-term full archive",
-    backupType: "full",
-    frequency: "monthly",
-    weekday: "sunday",
-    time: "02:00",
-    retentionPolicy: "90",
-    retentionLimit: 12,
-    destination: "s3",
-    enabled: false,
-    nextRun: "June 1, 2026 02:00 AM",
-  },
+  { value: "supabase", label: "Hinora Database (Primary)" },
 ];
 
 function cx(...classes: Array<string | false | null | undefined>) {
   return classes.filter(Boolean).join(" ");
 }
 
-function typeMeta(type: ScheduleBackupType) {
-  if (type === "incremental") {
-    return {
-      label: "Incremental",
-      badge: "bg-blue-50 text-[var(--color-active-menu)]",
-      iconWrap: "bg-blue-50 text-[var(--color-active-menu)]",
-      Icon: FileText,
-    };
-  }
-  if (type === "database") {
-    return {
-      label: "Database Only",
-      badge: "bg-sky-100 text-sky-800",
-      iconWrap: "bg-sky-50 text-sky-700",
-      Icon: Database,
-    };
-  }
-  if (type === "configuration") {
-    return {
-      label: "Configuration",
-      badge: "bg-rose-50 text-rose-600",
-      iconWrap: "bg-rose-50 text-rose-600",
-      Icon: FileCog,
-    };
-  }
+function typeMeta() {
   return {
     label: "Full",
     badge: "bg-violet-50 text-violet-600",
@@ -251,13 +115,6 @@ function retentionLabel(schedule: Pick<BackupSchedule, "retentionPolicy" | "rete
   const days =
     schedule.retentionPolicy === "custom" ? `${schedule.retentionLimit} days` : `${schedule.retentionPolicy} days`;
   return `${days}, Keep last ${schedule.retentionLimit}`;
-}
-
-function nextRunFromForm(form: ScheduleForm) {
-  if (form.frequency === "hourly") return "May 13, 2026 03:00 AM";
-  if (form.frequency === "weekly") return "May 17, 2026 01:00 AM";
-  if (form.frequency === "monthly") return "June 1, 2026 02:00 AM";
-  return `May 14, 2026 ${timeOptions.find((item) => item.value === form.time)?.label ?? "02:00 AM"}`;
 }
 
 function Toggle({
@@ -301,21 +158,37 @@ function Toggle({
 }
 
 export default function BackupSchedulePanel({ onBanner }: { onBanner: (message: string) => void }) {
-  const [schedules, setSchedules] = useState(initialSchedules);
+  const [schedules, setSchedules] = useState<BackupSchedule[]>([]);
   const [form, setForm] = useState<ScheduleForm>(emptyForm);
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [menuId, setMenuId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [error, setError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+
+  async function loadSchedules(showBanner = false) {
+    setIsLoading(true);
+    try {
+      setSchedules(await fetchBackupSchedules());
+      if (showBanner) onBanner("Schedules refreshed.");
+    } catch (loadError) {
+      onBanner(loadError instanceof Error ? loadError.message : "Unable to load schedules.");
+    } finally {
+      setIsLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadSchedules();
+  }, []);
 
   const totalPages = Math.max(1, Math.ceil(schedules.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const pageStart = schedules.length === 0 ? 0 : (currentPage - 1) * PAGE_SIZE;
   const pageItems = schedules.slice(pageStart, pageStart + PAGE_SIZE);
   const pageEnd = pageStart + pageItems.length;
-
-  const selectedTypeHelp = backupTypeHelp[form.backupType];
 
   const formTitle = editingId ? "Edit Schedule" : "Create New Schedule";
   const formSubtitle = editingId ? "Update this backup schedule." : "Configure a new backup schedule.";
@@ -358,7 +231,7 @@ export default function BackupSchedulePanel({ onBanner }: { onBanner: (message: 
     });
   }
 
-  function saveSchedule() {
+  async function saveSchedule() {
     if (!form.name.trim()) {
       setError("Schedule name is required.");
       return;
@@ -368,41 +241,57 @@ export default function BackupSchedulePanel({ onBanner }: { onBanner: (message: 
       return;
     }
 
-    if (editingId) {
-      setSchedules((current) =>
-        current.map((item) =>
-          item.id === editingId
-            ? { ...item, ...form, name: form.name.trim(), nextRun: nextRunFromForm(form) }
-            : item,
-        ),
-      );
-      onBanner("Backup schedule updated.");
-    } else {
-      const next: BackupSchedule = {
-        id: `sch-${Date.now()}`,
-        ...form,
-        name: form.name.trim(),
-        nextRun: nextRunFromForm(form),
-      };
-      setSchedules((current) => [next, ...current]);
-      onBanner("Backup schedule saved.");
+    setIsSaving(true);
+    try {
+      const input = { ...form, name: form.name.trim(), backupType: "full" as const };
+      if (editingId) {
+        const updated = await updateBackupSchedule(editingId, input);
+        setSchedules((current) => current.map((item) => (item.id === editingId ? updated : item)));
+        onBanner("Backup schedule updated.");
+      } else {
+        const created = await createBackupSchedule(input);
+        setSchedules((current) => [created, ...current]);
+        onBanner("Backup schedule saved.");
+      }
+      resetForm();
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : "Unable to save schedule.");
+    } finally {
+      setIsSaving(false);
     }
-    resetForm();
   }
 
-  function toggleEnabled(schedule: BackupSchedule) {
-    setSchedules((current) =>
-      current.map((item) => (item.id === schedule.id ? { ...item, enabled: !item.enabled } : item)),
-    );
-    setMenuId(null);
-    onBanner(`${schedule.name} ${schedule.enabled ? "disabled" : "enabled"}.`);
+  async function toggleEnabled(schedule: BackupSchedule) {
+    try {
+      const { id, nextRun, nextRunValue, createdBy, createdAt, updatedAt, ...input } = schedule;
+      void nextRun;
+      void nextRunValue;
+      void createdBy;
+      void createdAt;
+      void updatedAt;
+      const updated = await updateBackupSchedule(id, {
+        ...input,
+        backupType: "full",
+        enabled: !schedule.enabled,
+      });
+      setSchedules((current) => current.map((item) => (item.id === id ? updated : item)));
+      setMenuId(null);
+      onBanner(`${schedule.name} ${schedule.enabled ? "disabled" : "enabled"}.`);
+    } catch (toggleError) {
+      onBanner(toggleError instanceof Error ? toggleError.message : "Unable to update schedule.");
+    }
   }
 
-  function deleteSchedule(schedule: BackupSchedule) {
-    setSchedules((current) => current.filter((item) => item.id !== schedule.id));
-    if (editingId === schedule.id) resetForm();
-    setMenuId(null);
-    onBanner(`${schedule.name} deleted. This is a mockup and no jobs were removed.`);
+  async function deleteSchedule(schedule: BackupSchedule) {
+    try {
+      await deleteBackupSchedule(schedule.id);
+      setSchedules((current) => current.filter((item) => item.id !== schedule.id));
+      if (editingId === schedule.id) resetForm();
+      setMenuId(null);
+      onBanner(`${schedule.name} deleted.`);
+    } catch (deleteError) {
+      onBanner(deleteError instanceof Error ? deleteError.message : "Unable to delete schedule.");
+    }
   }
 
   const retentionLimitVisible = true;
@@ -419,7 +308,8 @@ export default function BackupSchedulePanel({ onBanner }: { onBanner: (message: 
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => onBanner("Schedules refreshed.")}
+                onClick={() => void loadSchedules(true)}
+                disabled={isLoading}
                 className="inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700"
               >
                 <RefreshCw className="h-4 w-4" />
@@ -452,7 +342,7 @@ export default function BackupSchedulePanel({ onBanner }: { onBanner: (message: 
               </thead>
               <tbody>
                 {pageItems.map((schedule) => {
-                  const meta = typeMeta(schedule.backupType);
+                  const meta = typeMeta();
                   const Icon = meta.Icon;
                   return (
                     <tr
@@ -554,6 +444,8 @@ export default function BackupSchedulePanel({ onBanner }: { onBanner: (message: 
               </tbody>
             </table>
           </div>
+
+          {isLoading ? <div className="px-5 py-8 text-center text-sm text-slate-500">Loading schedules...</div> : null}
 
           <div className="flex flex-col gap-3 border-t border-slate-200 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
             <div className="text-sm text-slate-500">
@@ -661,17 +553,8 @@ export default function BackupSchedulePanel({ onBanner }: { onBanner: (message: 
                 />
               </div>
 
-              <div>
-                <label className="mb-1.5 block text-sm font-semibold text-slate-700">
-                  Backup Type <span className="text-red-500">*</span>
-                </label>
-                <DropdownSelect
-                  value={form.backupType}
-                  onChange={(value) => updateForm("backupType", (value || "full") as ScheduleBackupType)}
-                  options={backupTypeOptions}
-                  aria-label="Backup Type"
-                />
-                <p className="mt-1.5 text-xs text-slate-400">{selectedTypeHelp}</p>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm text-slate-600">
+                Each scheduled run backs up the entire database, including files and configurations.
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
@@ -778,9 +661,10 @@ export default function BackupSchedulePanel({ onBanner }: { onBanner: (message: 
               <button
                 type="button"
                 onClick={saveSchedule}
+                disabled={isSaving}
                 className="inline-flex h-11 flex-1 items-center justify-center rounded-xl bg-[var(--color-active-menu)] text-sm font-semibold text-white"
               >
-                {editingId ? "Save Changes" : "Save Schedule"}
+                {isSaving ? "Saving..." : editingId ? "Save Changes" : "Save Schedule"}
               </button>
             </div>
           </div>

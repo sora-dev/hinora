@@ -30,6 +30,19 @@ export class PoliciesController {
     return this.policiesService.listPolicies(query, userId);
   }
 
+  @Post('extract-preview')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: policyUploadStorage,
+      limits: {
+        fileSize: 50 * 1024 * 1024,
+      },
+    }),
+  )
+  extractPreview(@UploadedFile() file: Express.Multer.File | undefined) {
+    return this.policiesService.extractPreview(file);
+  }
+
   @Post('upload')
   @UseInterceptors(
     FileInterceptor('file', {

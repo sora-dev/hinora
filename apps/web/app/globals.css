@@ -1,8 +1,11 @@
 @import "tailwindcss";
 
 @custom-variant dark (&:where(.dark, .dark *));
+@custom-variant sidebar-light (&:where([data-sidebar="light"] *));
 
  :root {
+  --color-brand-navy: #0b1f3a;
+  --color-brand-navy-end: #102a56;
   --color-sidebar: #0b1f3a;
   --color-sidebar-end: #102a56;
   --color-nav-start: #0d1c33;
@@ -189,3 +192,13 @@ input {
 .nav-scroll::-webkit-scrollbar-thumb:hover {
   background-color: rgba(148, 163, 184, 0.45);
 }
+
+html[data-sidebar="light"] .nav-scroll {
+  color-scheme: light;
+  scrollbar-color: rgba(100, 116, 139, 0.35) transparent;
+}
+
+html[data-sidebar="light"] .nav-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(100, 116, 139, 0.35);
+}
+

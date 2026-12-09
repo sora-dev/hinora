@@ -241,6 +241,66 @@ const policyStatusLabel: Record<PolicyStatus, string> = {
 export class ReportsService {
   constructor(private readonly prisma: PrismaService) {}
 
+  async catalogSummary(query: Record<string, string | undefined>) {
+    const range = this.parseRange(query.from, query.to);
+    const days = this.lastDays(range.to, 7);
+    const windowStart = days[0].start;
+
+    const [policyGroups, activityEvents, auditEvents] = await Promise.all([
+      this.prisma.policy.groupBy({
+        by: ['status'],
+        _count: { _all: true },
+      }),
+      this.prisma.userActivity.findMany({
+        where: { createdAt: { gte: windowStart, lte: range.to } },
+        select: { createdAt: true },
+      }),
+      this.prisma.auditLog.findMany({
+        where: { createdAt: { gte: windowStart, lte: range.to } },
+        select: { createdAt: true },
+      }),
+    ]);
+
+    const countsByDay = days.map((day) => {
+      const count =
+        activityEvents.filter(
+          (event) => event.createdAt >= day.start && event.createdAt <= day.end,
+        ).length +
+        auditEvents.filter(
+          (event) => event.createdAt >= day.start && event.createdAt <= day.end,
+        ).length;
+      return {
+        date: this.toDateKey(day.start),
+        label: day.start.toLocaleDateString('en-US', { weekday: 'short' }),
+        count,
+      };
+    });
+
+    const statusOrder: PolicyStatus[] = [
+      PolicyStatus.PUBLISHED,
+      PolicyStatus.UNDER_REVIEW,
+      PolicyStatus.DRAFT,
+      PolicyStatus.ARCHIVED,
+    ];
+    const countByStatus = new Map(
+      policyGroups.map((group) => [group.status, group._count._all]),
+    );
+    const libraryMix = statusOrder.map((status) => ({
+      key: status,
+      label: policyStatusLabel[status],
+      count: countByStatus.get(status) ?? 0,
+    }));
+
+    return {
+      data: {
+        reportCount: REPORT_IDS.length,
+        generatedAt: new Date().toISOString(),
+        activityByDay: countsByDay,
+        libraryMix,
+      },
+    };
+  }
+
   async snapshot(id: string, query: Record<string, string | undefined>) {
     if (!this.isReportId(id)) {
       throw new BadRequestException('reportId is invalid.');
@@ -1003,6 +1063,22 @@ export class ReportsService {
       return this.startOfDay(date);
     }
     return date;
+  }
+
+  private lastDays(end: Date, count: number) {
+    const last = this.endOfDay(end);
+    return Array.from({ length: count }, (_, index) => {
+      const day = new Date(last);
+      day.setDate(last.getDate() - (count - 1 - index));
+      return { start: this.startOfDay(day), end: this.endOfDay(day) };
+    });
+  }
+
+  private toDateKey(date: Date) {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
   }
 
   private startOfDay(date: Date) {

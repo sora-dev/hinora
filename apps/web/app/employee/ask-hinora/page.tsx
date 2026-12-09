@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import ComingSoon from "../../../components/dashboard/coming-soon";
+import AskHinoraExperience from "../../../components/ask-hinora/ask-hinora-experience";
 
 export const metadata: Metadata = {
   title: "Hinora | Ask Hinora AI",
@@ -7,10 +7,5 @@ export const metadata: Metadata = {
 };
 
 export default function EmployeeAskHinoraPage() {
-  return (
-    <ComingSoon
-      variant="employee"
-      description="Ask anything about company policy and get a plain-language answer with a link to the source document."
-    />
-  );
+  return <AskHinoraExperience variant="employee" />;
 }

@@ -13,6 +13,7 @@ import { getApiBaseUrl } from "../../lib/api-base-url";
 import { saveProfileAvatar } from "../../lib/profile-avatar";
 import {
   applyDisplayPreferences,
+  loadLastProfilePreferences,
   loadProfilePreferences,
   parseProfilePreferences,
   PROFILE_PREFERENCES_CHANGED_EVENT,
@@ -52,6 +53,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       setThemeState(stored);
       setResolvedTheme(resolveTheme(stored));
       applyThemeClass(stored);
+      const cached =
+        loadProfilePreferences(getHinoraSession()?.userId) ?? loadLastProfilePreferences();
+      if (cached) {
+        applyDisplayPreferences({ ...cached, theme: stored });
+      }
     }
 
     function applyPreferences(preferences: ProfilePreferences) {
@@ -64,7 +70,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
 
     function hydrateFromCache() {
-      const cached = loadProfilePreferences(getHinoraSession()?.userId);
+      const cached =
+        loadProfilePreferences(getHinoraSession()?.userId) ?? loadLastProfilePreferences();
       if (cached) {
         applyPreferences(cached);
         return;

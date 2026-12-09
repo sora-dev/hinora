@@ -440,7 +440,7 @@ export default function AdminDepartmentsClient() {
           profileName="John Dela Cruz"
           profileRole="Administrator"
           avatarText="JD"
-          avatarClassName="from-[var(--color-sidebar)] to-[var(--color-sidebar-end)]"
+          avatarClassName="from-[var(--color-active-menu)] to-[var(--color-hover)]"
           showMenuButton
           className="bg-white/88"
         />

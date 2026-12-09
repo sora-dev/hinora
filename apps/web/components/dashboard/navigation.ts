@@ -109,7 +109,6 @@ export const employeeNavSections: readonly NavSection[] = [
     label: "ACCOUNT",
     items: [
       { label: "Profile", href: "/employee/profile", Icon: UserRound },
-      { label: "Settings", href: "/employee/settings", Icon: Settings, moduleKey: "Settings" },
     ],
   },
 ];
@@ -154,19 +153,6 @@ export function getProfileHref(variant: NavVariant) {
 }
 
 export function getProfileHrefFromPathname(pathname: string | null) {
-  if (typeof window !== "undefined") {
-    try {
-      const session = JSON.parse(window.localStorage.getItem("hinora_session") ?? "null") as {
-        role?: string;
-      } | null;
-      if (session?.role === "ADMIN") {
-        return getProfileHref("admin");
-      }
-    } catch {
-      // Fall through to the path-based href.
-    }
-  }
-
   return pathname?.startsWith("/admin") ? getProfileHref("admin") : getProfileHref("employee");
 }
 

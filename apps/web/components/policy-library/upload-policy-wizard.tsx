@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { DragEvent, ReactNode } from "react";
 import {
   ArrowLeft,
@@ -37,6 +37,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { DropdownSelect } from "../ui/dropdown-select";
+import { API_BASE_URL } from "../../lib/api-base-url";
 
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
 const ACCEPTED_EXTENSIONS = [".pdf", ".doc", ".docx"] as const;
@@ -57,6 +58,11 @@ export type ExtractedPolicyPreview = {
   pages: string;
   language: string;
   keywords: string[];
+  description?: string;
+  categoryId?: string;
+  type?: "POLICY" | "GUIDELINE" | "PROCEDURE";
+  source?: "ai" | "document" | "filename";
+  extractedTextChars?: number;
 };
 
 export type PolicyInformationForm = {
@@ -253,8 +259,7 @@ function buildDefaultDescription(title: string) {
   return `This policy establishes the rules, guidelines, and responsibilities for ${title.toLowerCase()}, helping teams stay aligned on expected controls and compliance behavior.`;
 }
 
-/** Lightweight client-side preview until real extraction lands later. */
-function buildExtractedPreview(file: File): ExtractedPolicyPreview {
+function buildFilenamePreview(file: File): ExtractedPolicyPreview {
   const baseName = file.name.replace(/\.[^.]+$/, "");
   const versionMatch = baseName.match(/\bv?(\d+(?:\.\d+)*)\b/i);
   const version = versionMatch?.[1] ?? "1.0";
@@ -272,12 +277,14 @@ function buildExtractedPreview(file: File): ExtractedPolicyPreview {
   return {
     title,
     version,
-    department: "Information Technology",
+    department: "",
     effectiveDate: toDateInputValue(effective),
     reviewDate: toDateInputValue(review),
     pages: "",
     language: "English",
-    keywords: ["Security", "Access Control", "Data Protection", "MFA", "Confidentiality"],
+    keywords: [],
+    source: "filename",
+    extractedTextChars: 0,
   };
 }
 
@@ -286,20 +293,26 @@ function buildFormFromExtracted(
   categories: WizardCategoryOption[],
 ): PolicyInformationForm {
   const matchedCategory =
+    (extracted.categoryId
+      ? categories.find((category) => category.id === extracted.categoryId)
+      : null) ??
     categories.find((category) =>
-      category.name.toLowerCase().includes("security"),
+      extracted.title.toLowerCase().includes(category.name.toLowerCase()),
     ) ??
     categories[0] ??
     null;
 
   return {
     title: extracted.title,
-    description: buildDefaultDescription(extracted.title).slice(0, DESCRIPTION_MAX),
+    description: (extracted.description?.trim() || buildDefaultDescription(extracted.title)).slice(
+      0,
+      DESCRIPTION_MAX,
+    ),
     version: extracted.version,
     pages: extracted.pages === "—" ? "" : extracted.pages,
     categoryId: matchedCategory?.id ?? "",
     department: extracted.department,
-    type: "POLICY",
+    type: extracted.type ?? "POLICY",
     status: "DRAFT",
     effectiveDate: extracted.effectiveDate,
     reviewDate: extracted.reviewDate,
@@ -637,8 +650,7 @@ function PolicyInformationStep({
       <div className="mb-5 flex items-start gap-3 rounded-2xl border border-blue-100 bg-blue-50/80 px-4 py-3 text-sm text-slate-600">
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-active-menu)]" />
         <p>
-          We&apos;ve extracted the details below from your document using AI. Please review and
-          update if needed.
+          Review the extracted details below and update anything that does not match the document.
         </p>
       </div>
 
@@ -1264,6 +1276,8 @@ export default function UploadPolicyWizard({
   const [isPublishing, setIsPublishing] = useState(false);
   const [showPolicyPreview, setShowPolicyPreview] = useState(false);
   const [showAssignmentNote, setShowAssignmentNote] = useState(false);
+  const [isExtracting, setIsExtracting] = useState(false);
+  const extractRequestId = useRef(0);
 
   const departments = Array.from(
     new Set(
@@ -1291,6 +1305,8 @@ export default function UploadPolicyWizard({
     setIsPublishing(false);
     setShowPolicyPreview(false);
     setShowAssignmentNote(false);
+    setIsExtracting(false);
+    extractRequestId.current += 1;
   }, [existingPolicy, open]);
 
   useEffect(() => {
@@ -1319,8 +1335,26 @@ export default function UploadPolicyWizard({
     setForm((current) => (current ? { ...current, [key]: value } : current));
   }
 
-  function assignFile(file: File | null) {
+  function applyPreview(file: File, preview: ExtractedPolicyPreview) {
+    setSelectedFile(file);
+    setExtracted(preview);
+    setForm((current) => {
+      if (existingPolicy) {
+        const next = current ?? buildFormFromExistingPolicy(existingPolicy, true);
+        return {
+          ...next,
+          version: formatPolicyVersion(existingPolicy.version + 1),
+        };
+      }
+
+      return buildFormFromExtracted(preview, categories);
+    });
+  }
+
+  async function assignFile(file: File | null) {
     if (!file) {
+      extractRequestId.current += 1;
+      setIsExtracting(false);
       setSelectedFile(null);
       setExtracted(null);
       setForm(existingPolicy ? buildFormFromExistingPolicy(existingPolicy) : null);
@@ -1338,21 +1372,45 @@ export default function UploadPolicyWizard({
       return;
     }
 
-    const preview = buildExtractedPreview(file);
+    const requestId = extractRequestId.current + 1;
+    extractRequestId.current = requestId;
     setLocalError("");
     setSelectedFile(file);
-    setExtracted(preview);
-    setForm((current) => {
-      if (existingPolicy) {
-        const next = current ?? buildFormFromExistingPolicy(existingPolicy, true);
-        return {
-          ...next,
-          version: formatPolicyVersion(existingPolicy.version + 1),
-        };
-      }
+    setExtracted(null);
+    setIsExtracting(true);
 
-      return buildFormFromExtracted(preview, categories);
-    });
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const response = await fetch(`${API_BASE_URL}/policies/extract-preview`, {
+        method: "POST",
+        body: formData,
+      });
+      const payload = (await response.json().catch(() => null)) as
+        | { data?: ExtractedPolicyPreview; message?: string }
+        | null;
+      if (extractRequestId.current !== requestId) {
+        return;
+      }
+      if (!response.ok || !payload?.data) {
+        throw new Error(payload?.message || "Unable to extract policy details.");
+      }
+      applyPreview(file, payload.data);
+    } catch (error) {
+      if (extractRequestId.current !== requestId) {
+        return;
+      }
+      applyPreview(file, buildFilenamePreview(file));
+      setLocalError(
+        error instanceof Error
+          ? `${error.message} Showing the file name until the document text can be read.`
+          : "Showing the file name until the document text can be read.",
+      );
+    } finally {
+      if (extractRequestId.current === requestId) {
+        setIsExtracting(false);
+      }
+    }
   }
 
   function handleDrop(event: DragEvent<HTMLLabelElement>) {
@@ -1375,6 +1433,11 @@ export default function UploadPolicyWizard({
   }
 
   function handleNext() {
+    if (step === 1 && isExtracting) {
+      setLocalError("Please wait while we extract details from the document.");
+      return;
+    }
+
     if (step === 1 && !selectedFile && !existingPolicy) {
       setLocalError("Please upload a policy file to continue.");
       return;
@@ -1618,12 +1681,22 @@ export default function UploadPolicyWizard({
                 </div>
               ) : null}
 
+              {isExtracting ? (
+                <div className="rounded-2xl border border-slate-200 bg-white px-4 py-5 text-sm font-medium text-slate-600">
+                  Reading the document and filling policy details…
+                </div>
+              ) : null}
+
               {selectedFile && extracted ? (
                 <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_8px_24px_rgba(15,23,42,0.04)]">
                   <div className="mb-4">
-                    <h3 className="text-base font-bold text-slate-900">Extracted Information (AI Preview)</h3>
+                    <h3 className="text-base font-bold text-slate-900">Extracted information</h3>
                     <p className="mt-1 text-sm text-slate-500">
-                      We&apos;ve extracted the following details from your document.
+                      {extracted.source === "ai"
+                        ? "Details were read from the document and refined with AI. Please review them."
+                        : extracted.source === "document"
+                          ? "Details were read from the document text. Please review them."
+                          : "The document text could not be read yet, so these values come from the file name."}
                     </p>
                   </div>
 
@@ -1632,7 +1705,11 @@ export default function UploadPolicyWizard({
                     <PreviewField icon={CalendarDays} label="Review Date" value={extracted.reviewDate} />
                     <PreviewField icon={Hash} label="Version" value={extracted.version} />
                     <PreviewField icon={Layers} label="Pages" value={extracted.pages || "—"} />
-                    <PreviewField icon={Building2} label="Department" value={extracted.department} />
+                    <PreviewField
+                      icon={Building2}
+                      label="Department"
+                      value={extracted.department || "—"}
+                    />
                     <PreviewField icon={Languages} label="Language" value={extracted.language} />
                     <PreviewField
                       icon={CalendarDays}
@@ -1642,7 +1719,7 @@ export default function UploadPolicyWizard({
                     <PreviewField
                       icon={Tag}
                       label="Keywords (AI)"
-                      value={extracted.keywords.join(", ")}
+                      value={extracted.keywords.length > 0 ? extracted.keywords.join(", ") : "—"}
                     />
                   </div>
                 </section>
@@ -1770,7 +1847,8 @@ export default function UploadPolicyWizard({
               <button
                 type="button"
                 onClick={handleNext}
-                className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[var(--color-active-menu)] px-5 text-sm font-semibold text-white shadow-[0_12px_24px_rgba(37,99,235,0.18)] transition hover:bg-[var(--color-hover)]"
+                disabled={isExtracting}
+                className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[var(--color-active-menu)] px-5 text-sm font-semibold text-white shadow-[0_12px_24px_rgba(37,99,235,0.18)] transition hover:bg-[var(--color-hover)] disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <span>{nextLabel}</span>
                 <ArrowRight className="h-4 w-4" />

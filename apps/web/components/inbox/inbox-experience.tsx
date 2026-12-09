@@ -592,9 +592,10 @@ function InboxDetail({
             <p className="mt-2 text-sm leading-relaxed text-slate-600">{item.body}</p>
           </div>
 
-          {item.policyName || item.assignedBy || item.dueDate ? (
+          {item.policyName || item.fromEmail || item.assignedBy || item.dueDate ? (
             <dl className="mt-5 overflow-hidden rounded-xl border border-slate-200">
               {item.policyName ? <DetailRow label="Policy Name" value={item.policyName} /> : null}
+              {item.fromEmail ? <DetailRow label="From" value={item.fromEmail} /> : null}
               {item.assignedBy ? <DetailRow label="Assigned By" value={item.assignedBy} /> : null}
               {item.assignedDate ? <DetailRow label="Assigned Date" value={item.assignedDate} /> : null}
               {item.dueDate ? <DetailRow label="Due Date" value={item.dueDate} /> : null}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Archive,
   CalendarClock,
@@ -20,40 +20,19 @@ import {
 } from "lucide-react";
 import { DropdownSelect } from "../ui/dropdown-select";
 import { backupPageNumbers } from "./settings-backup-history";
+import {
+  createRetentionPolicy,
+  deleteRetentionPolicy,
+  fetchRetentionPolicies,
+  updateRetentionPolicy,
+  type RetentionPolicy,
+  type RetentionPolicyInput,
+} from "../../lib/backup-recovery";
 
 type AppliesTo = "all" | "full" | "incremental" | "archive";
 type Cadence = "daily" | "weekly" | "monthly";
 
-type RetentionPolicy = {
-  id: string;
-  name: string;
-  description: string;
-  appliesTo: AppliesTo;
-  keepLast: number;
-  cadence: Cadence;
-  protectLocked: boolean;
-  protectRestorePoints: boolean;
-  protectInUse: boolean;
-  active: boolean;
-  totalBackups: number;
-  oldestBackup: string;
-  createdBy: string;
-  createdAt: string;
-  lastModified: string;
-};
-
-type PolicyForm = Pick<
-  RetentionPolicy,
-  | "name"
-  | "description"
-  | "appliesTo"
-  | "keepLast"
-  | "cadence"
-  | "protectLocked"
-  | "protectRestorePoints"
-  | "protectInUse"
-  | "active"
->;
+type PolicyForm = RetentionPolicyInput;
 
 const PAGE_SIZE = 6;
 
@@ -80,77 +59,6 @@ const cadenceOptions = [
   { value: "daily", label: "daily" },
   { value: "weekly", label: "weekly" },
   { value: "monthly", label: "monthly" },
-];
-
-const initialPolicies: RetentionPolicy[] = [
-  {
-    id: "ret-001",
-    name: "Standard Retention Policy",
-    description: "Default retention for all backups",
-    appliesTo: "all",
-    keepLast: 30,
-    cadence: "daily",
-    protectLocked: true,
-    protectRestorePoints: true,
-    protectInUse: true,
-    active: true,
-    totalBackups: 28,
-    oldestBackup: "Jan 15, 2026",
-    createdBy: "System Administrator",
-    createdAt: "Jan 10, 2026 09:00 AM",
-    lastModified: "May 12, 2026 02:14 PM",
-  },
-  {
-    id: "ret-002",
-    name: "Full Backup Retention",
-    description: "Longer retention for complete snapshots",
-    appliesTo: "full",
-    keepLast: 12,
-    cadence: "weekly",
-    protectLocked: true,
-    protectRestorePoints: true,
-    protectInUse: true,
-    active: true,
-    totalBackups: 8,
-    oldestBackup: "Feb 1, 2026",
-    createdBy: "System Administrator",
-    createdAt: "Jan 18, 2026 11:20 AM",
-    lastModified: "Apr 28, 2026 08:41 AM",
-  },
-  {
-    id: "ret-003",
-    name: "Incremental Retention",
-    description: "Short-term retention for changed files",
-    appliesTo: "incremental",
-    keepLast: 7,
-    cadence: "daily",
-    protectLocked: true,
-    protectRestorePoints: false,
-    protectInUse: true,
-    active: true,
-    totalBackups: 20,
-    oldestBackup: "Apr 20, 2026",
-    createdBy: "Jethro Simbulan",
-    createdAt: "Mar 2, 2026 03:12 PM",
-    lastModified: "May 10, 2026 04:05 PM",
-  },
-  {
-    id: "ret-004",
-    name: "Archive Retention Policy",
-    description: "Long-term monthly archives",
-    appliesTo: "archive",
-    keepLast: 4,
-    cadence: "monthly",
-    protectLocked: true,
-    protectRestorePoints: true,
-    protectInUse: true,
-    active: false,
-    totalBackups: 4,
-    oldestBackup: "Jan 1, 2026",
-    createdBy: "System Administrator",
-    createdAt: "Dec 20, 2025 10:00 AM",
-    lastModified: "Jan 5, 2026 01:22 PM",
-  },
 ];
 
 function cx(...classes: Array<string | false | null | undefined>) {
@@ -188,10 +96,6 @@ function policyMeta(appliesTo: AppliesTo) {
     Icon: CalendarDays,
     iconWrap: "bg-blue-50 text-[var(--color-active-menu)]",
   };
-}
-
-function nowLabel() {
-  return "May 13, 2026 10:42 PM";
 }
 
 function Toggle({
@@ -235,13 +139,32 @@ function Toggle({
 }
 
 export default function BackupRetentionPanel({ onBanner }: { onBanner: (message: string) => void }) {
-  const [policies, setPolicies] = useState(initialPolicies);
+  const [policies, setPolicies] = useState<RetentionPolicy[]>([]);
   const [form, setForm] = useState<PolicyForm>(emptyForm);
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [menuId, setMenuId] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [error, setError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetchRetentionPolicies()
+      .then((items) => {
+        if (active) setPolicies(items);
+      })
+      .catch((loadError: unknown) => {
+        if (active) onBanner(loadError instanceof Error ? loadError.message : "Unable to load retention policies.");
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [onBanner]);
 
   const totalPages = Math.max(1, Math.ceil(policies.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
@@ -293,7 +216,7 @@ export default function BackupRetentionPanel({ onBanner }: { onBanner: (message:
     });
   }
 
-  function savePolicy() {
+  async function savePolicy() {
     if (!form.name.trim()) {
       setError("Policy name is required.");
       return;
@@ -303,51 +226,59 @@ export default function BackupRetentionPanel({ onBanner }: { onBanner: (message:
       return;
     }
 
-    if (editingId) {
-      setPolicies((current) =>
-        current.map((item) =>
-          item.id === editingId
-            ? {
-                ...item,
-                ...form,
-                name: form.name.trim(),
-                lastModified: nowLabel(),
-              }
-            : item,
-        ),
-      );
-      onBanner("Retention policy updated.");
-    } else {
-      const next: RetentionPolicy = {
-        id: `ret-${Date.now()}`,
-        ...form,
-        name: form.name.trim(),
-        totalBackups: 0,
-        oldestBackup: "—",
-        createdBy: "Jethro Simbulan",
-        createdAt: nowLabel(),
-        lastModified: nowLabel(),
-      };
-      setPolicies((current) => [next, ...current]);
-      setPage(1);
-      onBanner("Retention policy created.");
+    setIsSaving(true);
+    try {
+      const input = { ...form, name: form.name.trim() };
+      if (editingId) {
+        const updated = await updateRetentionPolicy(editingId, input);
+        setPolicies((current) => current.map((item) => (item.id === editingId ? updated : item)));
+        onBanner("Retention policy updated.");
+      } else {
+        const created = await createRetentionPolicy(input);
+        setPolicies((current) => [created, ...current]);
+        setPage(1);
+        onBanner("Retention policy created.");
+      }
+      resetForm();
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : "Unable to save retention policy.");
+    } finally {
+      setIsSaving(false);
     }
-    resetForm();
   }
 
-  function toggleActive(policy: RetentionPolicy) {
-    setPolicies((current) =>
-      current.map((item) => (item.id === policy.id ? { ...item, active: !item.active } : item)),
-    );
-    setMenuId(null);
-    onBanner(`${policy.name} ${policy.active ? "deactivated" : "activated"}.`);
+  async function toggleActive(policy: RetentionPolicy) {
+    try {
+      const input: RetentionPolicyInput = {
+        name: policy.name,
+        description: policy.description,
+        appliesTo: policy.appliesTo,
+        keepLast: policy.keepLast,
+        cadence: policy.cadence,
+        protectLocked: policy.protectLocked,
+        protectRestorePoints: policy.protectRestorePoints,
+        protectInUse: policy.protectInUse,
+        active: !policy.active,
+      };
+      const updated = await updateRetentionPolicy(policy.id, input);
+      setPolicies((current) => current.map((item) => (item.id === policy.id ? updated : item)));
+      setMenuId(null);
+      onBanner(`${policy.name} ${policy.active ? "deactivated" : "activated"}.`);
+    } catch (toggleError) {
+      onBanner(toggleError instanceof Error ? toggleError.message : "Unable to update retention policy.");
+    }
   }
 
-  function deletePolicy(policy: RetentionPolicy) {
-    setPolicies((current) => current.filter((item) => item.id !== policy.id));
-    if (editingId === policy.id) resetForm();
-    setMenuId(null);
-    onBanner(`${policy.name} deleted. This is a mockup and no backups were removed.`);
+  async function deletePolicy(policy: RetentionPolicy) {
+    try {
+      await deleteRetentionPolicy(policy.id);
+      setPolicies((current) => current.filter((item) => item.id !== policy.id));
+      if (editingId === policy.id) resetForm();
+      setMenuId(null);
+      onBanner(`${policy.name} deleted.`);
+    } catch (deleteError) {
+      onBanner(deleteError instanceof Error ? deleteError.message : "Unable to delete retention policy.");
+    }
   }
 
   return (
@@ -476,6 +407,7 @@ export default function BackupRetentionPanel({ onBanner }: { onBanner: (message:
             </tbody>
           </table>
         </div>
+        {isLoading ? <div className="px-5 py-8 text-center text-sm text-slate-500">Loading policies...</div> : null}
 
         <div className="flex flex-col gap-3 border-t border-slate-200 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
           <div className="text-sm text-slate-500">
@@ -709,9 +641,10 @@ export default function BackupRetentionPanel({ onBanner }: { onBanner: (message:
               <button
                 type="button"
                 onClick={savePolicy}
+                disabled={isSaving}
                 className="inline-flex h-11 flex-1 items-center justify-center rounded-xl bg-[var(--color-active-menu)] text-sm font-semibold text-white"
               >
-                {editingId ? "Save Changes" : "Create Policy"}
+                {isSaving ? "Saving..." : editingId ? "Save Changes" : "Create Policy"}
               </button>
             </div>
           </div>

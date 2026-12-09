@@ -360,6 +360,60 @@ function normalizeSnapshot(id: ReportId, value: Partial<ReportSnapshot> | null |
   };
 }
 
+export type CatalogActivityDay = {
+  date: string;
+  label: string;
+  count: number;
+};
+
+export type CatalogLibrarySlice = {
+  key: string;
+  label: string;
+  count: number;
+};
+
+export type CatalogSummary = {
+  reportCount: number;
+  generatedAt: string;
+  activityByDay: CatalogActivityDay[];
+  libraryMix: CatalogLibrarySlice[];
+};
+
+export async function fetchCatalogSummary(from: Date, to: Date): Promise<CatalogSummary> {
+  const params = new URLSearchParams({
+    from: toDateInputValue(from),
+    to: toDateInputValue(to),
+  });
+  const payload = await requestReportHistory<{ data?: Partial<CatalogSummary> }>(
+    `/reports/catalog-summary?${params.toString()}`,
+  );
+  const data = payload.data ?? {};
+  return {
+    reportCount:
+      typeof data.reportCount === "number" && data.reportCount > 0
+        ? data.reportCount
+        : catalogReports.length,
+    generatedAt:
+      typeof data.generatedAt === "string" && data.generatedAt
+        ? data.generatedAt
+        : new Date().toISOString(),
+    activityByDay: Array.isArray(data.activityByDay)
+      ? data.activityByDay.map((day) => ({
+          date: String(day.date ?? ""),
+          label: String(day.label ?? ""),
+          count: Number(day.count) || 0,
+        }))
+      : [],
+    libraryMix: Array.isArray(data.libraryMix)
+      ? data.libraryMix.map((slice) => ({
+          key: String(slice.key ?? ""),
+          label: String(slice.label ?? ""),
+          count: Number(slice.count) || 0,
+        }))
+      : [],
+  };
+}
+
 export async function fetchReportSnapshot(id: ReportId, from: Date, to: Date): Promise<ReportSnapshot> {
   const params = new URLSearchParams({
     from: toDateInputValue(from),

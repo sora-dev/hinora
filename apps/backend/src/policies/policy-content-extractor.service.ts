@@ -31,6 +31,34 @@ export class PolicyContentExtractorService {
     fileType: string,
     fileNameHint = 'document.pdf',
   ): Promise<string | null> {
+    const result = await this.extractDocumentFromBuffer(buffer, fileType, fileNameHint);
+    return result.text;
+  }
+
+  async extractDocumentFromUploadedFile(
+    file: Pick<Express.Multer.File, 'path' | 'mimetype' | 'buffer' | 'originalname'>,
+  ): Promise<{ text: string | null; pageCount: number | null }> {
+    if (file.buffer && file.buffer.length > 0) {
+      return this.extractDocumentFromBuffer(
+        file.buffer,
+        file.mimetype,
+        file.originalname,
+      );
+    }
+
+    if (file.path) {
+      const text = await this.extractFromAbsoluteFilePath(file.path, file.mimetype);
+      return { text, pageCount: null };
+    }
+
+    return { text: null, pageCount: null };
+  }
+
+  async extractDocumentFromBuffer(
+    buffer: Buffer,
+    fileType: string,
+    fileNameHint = 'document.pdf',
+  ): Promise<{ text: string | null; pageCount: number | null }> {
     try {
       const extension = extname(fileNameHint).toLowerCase();
       const normalizedFileType = fileType.toLowerCase();
@@ -40,7 +68,9 @@ export class PolicyContentExtractorService {
 
         try {
           const parsed = await parser.getText();
-          return this.normalizeExtractedText(parsed.text);
+          const text = this.normalizeExtractedText(parsed.text);
+          const pageCount = this.readPageCount(parsed, parsed.text);
+          return { text, pageCount };
         } finally {
           await parser.destroy();
         }
@@ -51,7 +81,10 @@ export class PolicyContentExtractorService {
         extension === '.txt' ||
         extension === '.md'
       ) {
-        return this.normalizeExtractedText(buffer.toString('utf8'));
+        return {
+          text: this.normalizeExtractedText(buffer.toString('utf8')),
+          pageCount: null,
+        };
       }
     } catch (error: unknown) {
       const message =
@@ -62,7 +95,7 @@ export class PolicyContentExtractorService {
       );
     }
 
-    return null;
+    return { text: null, pageCount: null };
   }
 
   async extractFromStoredFile(
@@ -129,5 +162,23 @@ export class PolicyContentExtractorService {
       .trim();
 
     return normalizedText.length > 0 ? normalizedText : null;
+  }
+
+  private readPageCount(parsed: unknown, text: string | null | undefined) {
+    if (parsed && typeof parsed === 'object') {
+      const record = parsed as { total?: unknown; pages?: unknown; numpages?: unknown };
+      for (const value of [record.total, record.pages, record.numpages]) {
+        if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+          return Math.round(value);
+        }
+      }
+    }
+
+    if (!text) {
+      return null;
+    }
+
+    const breaks = text.split('\f').filter((part) => part.trim().length > 0);
+    return breaks.length > 1 ? breaks.length : null;
   }
 }
