@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { hasAdminPortalAccess } from "./permission-modules";
 import { getUnifiedNavSections, type NavItem, type NavSection, type NavVariant } from "./navigation";
 import { getHinoraSession } from "./session";
 import { API_BASE_URL } from "../../lib/api-base-url";
@@ -234,9 +233,7 @@ export function useSidebarPermissions(roleTitleOverride?: string, fallbackVarian
       }
 
       try {
-        const params = new URLSearchParams();
-        params.set("roleTitle", resolvedRoleTitle);
-        const response = await fetch(`${API_BASE_URL}/roles-permissions/sidebar?${params.toString()}`);
+        const response = await fetch(`${API_BASE_URL}/roles-permissions/sidebar`);
         const payload = (await response.json()) as {
           modules?: string[];
           portal?: "admin" | "employee";
@@ -280,15 +277,7 @@ export function useSidebarPermissions(roleTitleOverride?: string, fallbackVarian
   }, [roleTitleOverride]);
 
   return useMemo(() => {
-    const resolvedHasAdminPortalAccess = sessionIsAdmin
-      ? true
-      : state.portal === "admin"
-        ? true
-        : state.portal === "employee"
-          ? false
-          : state.allowedModules
-            ? hasAdminPortalAccess(state.allowedModules)
-            : fallbackVariant === "admin";
+    const resolvedHasAdminPortalAccess = sessionIsAdmin || state.portal === "admin";
 
     const baseSections = getUnifiedNavSections(resolvedHasAdminPortalAccess);
     const sections = filterSections(

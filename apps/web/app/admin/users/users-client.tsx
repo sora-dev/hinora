@@ -26,6 +26,7 @@ import {
   Search,
   Shield,
   ShieldCheck,
+  ShieldOff,
   Unlock,
   UserPlus,
   UserRound,
@@ -89,6 +90,8 @@ type UserRecord = {
   status: UserStatus;
   mustChangePassword?: boolean;
   lastLoginAt: string | null;
+  mfaEmailEnabled?: boolean;
+  mfaBypassUntil?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -421,6 +424,7 @@ export default function AdminUsersClient() {
   const [showEditModal, setShowEditModal] = useState(false);
   const [showViewModal, setShowViewModal] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [showResetMfaModal, setShowResetMfaModal] = useState(false);
   const [formState, setFormState] = useState<UserFormState>(defaultUserForm);
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -429,7 +433,6 @@ export default function AdminUsersClient() {
   const [showTempPassword, setShowTempPassword] = useState(false);
   const [requirePasswordChange, setRequirePasswordChange] = useState(true);
   const [requirePasswordChangeOnReset, setRequirePasswordChangeOnReset] = useState(true);
-  const [enableMfa, setEnableMfa] = useState(true);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -587,7 +590,6 @@ export default function AdminUsersClient() {
     });
     setShowTempPassword(false);
     setRequirePasswordChange(true);
-    setEnableMfa(true);
     setShowCreateModal(true);
     void loadManagerOptions();
   }
@@ -624,6 +626,12 @@ export default function AdminUsersClient() {
     setShowViewModal(true);
   }
 
+  function openResetMfaModal(user: UserRecord) {
+    resetMessages();
+    setSelectedUser(user);
+    setShowResetMfaModal(true);
+  }
+
   function openPasswordModal(user: UserRecord) {
     resetMessages();
     setSelectedUser(user);
@@ -641,6 +649,7 @@ export default function AdminUsersClient() {
     setShowEditModal(false);
     setShowViewModal(false);
     setShowPasswordModal(false);
+    setShowResetMfaModal(false);
     setSelectedUser(null);
     setEditingUserId(null);
     setPasswordUserId(null);
@@ -770,6 +779,32 @@ export default function AdminUsersClient() {
       await loadUsers();
     } catch (error: unknown) {
       setErrorMessage(error instanceof Error ? error.message : "Failed to reset password.");
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  async function handleResetMfa() {
+    const userId = selectedUser?.id;
+    if (!userId) {
+      setErrorMessage("Unable to reset MFA. Please reopen the user and try again.");
+      return;
+    }
+
+    setIsSaving(true);
+    resetMessages();
+
+    try {
+      await requestJson<UserRecord>(`/users/${userId}/reset-mfa`, {
+        method: "POST",
+      });
+      setSuccessMessage(
+        "MFA was turned off. They can sign in with password only, then re-enable MFA from Profile.",
+      );
+      closeModals();
+      await loadUsers();
+    } catch (error: unknown) {
+      setErrorMessage(error instanceof Error ? error.message : "Failed to reset MFA.");
     } finally {
       setIsSaving(false);
     }
@@ -1080,6 +1115,9 @@ export default function AdminUsersClient() {
                               <ActionButton label="Reset password" onClick={() => openPasswordModal(user)}>
                                 <KeyRound className="h-4 w-4" />
                               </ActionButton>
+                              <ActionButton label="Reset MFA" onClick={() => openResetMfaModal(user)}>
+                                <ShieldOff className="h-4 w-4" />
+                              </ActionButton>
                               <ActionButton label={user.status === "LOCKED" ? "Unlock user" : "Lock user"} onClick={() => handleToggleLock(user)}>
                                 {user.status === "LOCKED" ? <Unlock className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
                               </ActionButton>
@@ -1120,6 +1158,7 @@ export default function AdminUsersClient() {
                         <ActionTextButton label="View" onClick={() => openViewModal(user)} />
                         <ActionTextButton label="Edit" onClick={() => openEditModal(user)} />
                         <ActionTextButton label="Password" onClick={() => openPasswordModal(user)} />
+                        <ActionTextButton label="Reset MFA" onClick={() => openResetMfaModal(user)} />
                         <ActionTextButton
                           label={user.status === "LOCKED" ? "Unlock" : "Lock"}
                           onClick={() => handleToggleLock(user)}
@@ -1221,8 +1260,6 @@ export default function AdminUsersClient() {
             onRegeneratePassword={() => updateFormField("password", generateSecurePassword())}
             requirePasswordChange={requirePasswordChange}
             onRequirePasswordChangeChange={setRequirePasswordChange}
-            enableMfa={enableMfa}
-            onEnableMfaChange={setEnableMfa}
           />
           <div className="mt-5 flex items-start gap-2.5 rounded-2xl border border-blue-100 bg-blue-50 px-4 py-3.5">
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-active-menu)]" />
@@ -1411,6 +1448,19 @@ export default function AdminUsersClient() {
                   Icon={Clock3}
                   iconClassName="bg-blue-50 text-[var(--color-active-menu)]"
                 />
+                <DetailCard
+                  label="Email MFA"
+                  value={
+                    selectedUser.mfaBypassUntil &&
+                    new Date(selectedUser.mfaBypassUntil).getTime() > Date.now()
+                      ? "Off (admin reset — password login allowed)"
+                      : selectedUser.mfaEmailEnabled
+                        ? "On"
+                        : "Off"
+                  }
+                  Icon={ShieldCheck}
+                  iconClassName="bg-indigo-50 text-indigo-600"
+                />
               </div>
             </div>
 
@@ -1482,6 +1532,52 @@ export default function AdminUsersClient() {
               >
                 <Lock className="h-4 w-4" />
                 Change Password
+              </button>
+            </div>
+          </div>
+        </Modal>
+      ) : null}
+
+      {showResetMfaModal && selectedUser ? (
+        <Modal
+          title="Reset MFA"
+          description="Turn off email MFA so this person can sign in with password only if they lost access to their inbox."
+          onClose={closeModals}
+          icon={ShieldOff}
+          maxWidthClassName="sm:max-w-lg"
+        >
+          <div className="space-y-5">
+            <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50/80 px-4 py-3.5">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-blue-50 text-sm font-bold text-[var(--color-active-menu)]">
+                {getInitials(selectedUser)}
+              </span>
+              <div className="min-w-0">
+                <div className="truncate text-sm font-bold text-slate-900">{selectedUser.fullName}</div>
+                <div className="mt-0.5 truncate text-xs text-slate-500">
+                  {selectedUser.email} · @{selectedUser.username}
+                </div>
+              </div>
+            </div>
+            <p className="text-sm leading-6 text-slate-600">
+              Pending verification codes will be invalidated. They can sign in with their password
+              even if the organization requires MFA, then turn MFA back on from Profile.
+            </p>
+            <div className="flex flex-col gap-3 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                onClick={closeModals}
+                className="h-11 rounded-xl border border-slate-200 bg-white px-5 font-semibold text-slate-700 transition hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleResetMfa()}
+                disabled={isSaving}
+                className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[var(--color-active-menu)] px-5 font-semibold text-white transition hover:bg-[var(--color-hover)] disabled:opacity-60"
+              >
+                <ShieldOff className="h-4 w-4" />
+                {isSaving ? "Resetting..." : "Turn off MFA"}
               </button>
             </div>
           </div>
@@ -1711,8 +1807,6 @@ function UserAccountForm({
   onRegeneratePassword,
   requirePasswordChange = true,
   onRequirePasswordChangeChange,
-  enableMfa = true,
-  onEnableMfaChange,
 }: {
   formState: UserFormState;
   onChange: <K extends keyof UserFormState>(key: K, value: UserFormState[K]) => void;
@@ -1726,8 +1820,6 @@ function UserAccountForm({
   onRegeneratePassword?: () => void;
   requirePasswordChange?: boolean;
   onRequirePasswordChangeChange?: (value: boolean) => void;
-  enableMfa?: boolean;
-  onEnableMfaChange?: (value: boolean) => void;
 }) {
   const inputClassName =
     "h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-[var(--color-active-menu)] focus:ring-4 focus:ring-blue-100";
@@ -1953,41 +2045,22 @@ function UserAccountForm({
               </p>
             </FormField>
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-slate-200 bg-slate-50/80 px-4 py-3.5">
-                <input
-                  type="checkbox"
-                  checked={requirePasswordChange}
-                  onChange={(event) => onRequirePasswordChangeChange?.(event.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[var(--color-active-menu)] focus:ring-[var(--color-active-menu)]"
-                />
-                <span>
-                  <span className="block text-sm font-bold text-slate-800">
-                    Require password change on first login
-                  </span>
-                  <span className="mt-1 block text-xs leading-5 text-slate-500">
-                    User must create a new password when they first sign in.
-                  </span>
+            <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-slate-200 bg-slate-50/80 px-4 py-3.5">
+              <input
+                type="checkbox"
+                checked={requirePasswordChange}
+                onChange={(event) => onRequirePasswordChangeChange?.(event.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[var(--color-active-menu)] focus:ring-[var(--color-active-menu)]"
+              />
+              <span>
+                <span className="block text-sm font-bold text-slate-800">
+                  Require password change on first login
                 </span>
-              </label>
-
-              <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-slate-200 bg-slate-50/80 px-4 py-3.5">
-                <input
-                  type="checkbox"
-                  checked={enableMfa}
-                  onChange={(event) => onEnableMfaChange?.(event.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[var(--color-active-menu)] focus:ring-[var(--color-active-menu)]"
-                />
-                <span>
-                  <span className="block text-sm font-bold text-slate-800">
-                    Enable Multi-Factor Authentication
-                  </span>
-                  <span className="mt-1 block text-xs leading-5 text-slate-500">
-                    User will be required to set up MFA on first login.
-                  </span>
+                <span className="mt-1 block text-xs leading-5 text-slate-500">
+                  User must create a new password when they first sign in.
                 </span>
-              </label>
-            </div>
+              </span>
+            </label>
           </FormSection>
         </>
       ) : null}

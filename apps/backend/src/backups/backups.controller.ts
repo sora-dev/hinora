@@ -1,10 +1,8 @@
 import {
-  BadRequestException,
   Body,
   Controller,
   Delete,
   Get,
-  Headers,
   Param,
   Patch,
   Post,
@@ -13,11 +11,15 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { Role } from '@prisma/client';
 import { memoryStorage } from 'multer';
 import type { Response } from 'express';
+import { CurrentUser, type AuthUser } from '../auth/auth-user';
+import { Roles } from '../auth/roles.decorator';
 import { BackupsService } from './backups.service';
 
 @Controller('backups')
+@Roles(Role.ADMIN)
 export class BackupsController {
   constructor(private readonly backups: BackupsService) {}
 
@@ -32,12 +34,8 @@ export class BackupsController {
   }
 
   @Post()
-  create(
-    @Body() body: Record<string, unknown>,
-    @Headers('x-hinora-user-id') userId?: string,
-    @Headers('x-hinora-user-name') userName?: string,
-  ) {
-    return this.backups.createBackup(body, this.actor(userId, userName));
+  create(@Body() body: Record<string, unknown>, @CurrentUser() actor: AuthUser) {
+    return this.backups.createBackup(body, this.actor(actor));
   }
 
   @Post('import')
@@ -49,10 +47,9 @@ export class BackupsController {
   )
   import(
     @UploadedFile() file: Express.Multer.File | undefined,
-    @Headers('x-hinora-user-id') userId?: string,
-    @Headers('x-hinora-user-name') userName?: string,
+    @CurrentUser() actor: AuthUser,
   ) {
-    return this.backups.importBackup(file, this.actor(userId, userName));
+    return this.backups.importBackup(file, this.actor(actor));
   }
 
   @Post(':id/verify')
@@ -63,7 +60,7 @@ export class BackupsController {
   @Get(':id/download')
   async download(@Param('id') id: string, @Res() response: Response) {
     const result = await this.backups.downloadBackup(id);
-    response.setHeader('Content-Type', 'application/vnd.hinora.backup+json');
+    response.setHeader('Content-Type', 'application/vnd.hinora.backup');
     response.setHeader(
       'Content-Disposition',
       `attachment; filename="${result.fileName.replace(/"/g, '')}"`,
@@ -84,10 +81,9 @@ export class BackupsController {
   @Post('schedules')
   createSchedule(
     @Body() body: Record<string, unknown>,
-    @Headers('x-hinora-user-id') userId?: string,
-    @Headers('x-hinora-user-name') userName?: string,
+    @CurrentUser() actor: AuthUser,
   ) {
-    return this.backups.createSchedule(body, this.actor(userId, userName));
+    return this.backups.createSchedule(body, this.actor(actor));
   }
 
   @Patch('schedules/:id')
@@ -111,13 +107,9 @@ export class BackupsController {
   @Post('retention')
   createRetention(
     @Body() body: Record<string, unknown>,
-    @Headers('x-hinora-user-id') userId?: string,
-    @Headers('x-hinora-user-name') userName?: string,
+    @CurrentUser() actor: AuthUser,
   ) {
-    return this.backups.createRetentionPolicy(
-      body,
-      this.actor(userId, userName),
-    );
+    return this.backups.createRetentionPolicy(body, this.actor(actor));
   }
 
   @Patch('retention/:id')
@@ -134,12 +126,8 @@ export class BackupsController {
   }
 
   @Post('restore')
-  restore(
-    @Body() body: Record<string, unknown>,
-    @Headers('x-hinora-user-id') userId?: string,
-    @Headers('x-hinora-user-name') userName?: string,
-  ) {
-    return this.backups.restore(body, this.actor(userId, userName));
+  restore(@Body() body: Record<string, unknown>, @CurrentUser() actor: AuthUser) {
+    return this.backups.restore(body, this.actor(actor));
   }
 
   @Get('exports/list')
@@ -155,10 +143,9 @@ export class BackupsController {
   @Post('exports')
   createExport(
     @Body() body: Record<string, unknown>,
-    @Headers('x-hinora-user-id') userId?: string,
-    @Headers('x-hinora-user-name') userName?: string,
+    @CurrentUser() actor: AuthUser,
   ) {
-    return this.backups.createExport(body, this.actor(userId, userName));
+    return this.backups.createExport(body, this.actor(actor));
   }
 
   @Get('exports/:id/download')
@@ -177,9 +164,7 @@ export class BackupsController {
     return this.backups.removeExport(id);
   }
 
-  private actor(userId?: string, userName?: string) {
-    const id = userId?.trim();
-    if (!id) throw new BadRequestException('X-Hinora-User-Id is required.');
-    return { id, name: userName?.trim() || 'Administrator' };
+  private actor(user: AuthUser) {
+    return { id: user.id, name: user.email };
   }
 }

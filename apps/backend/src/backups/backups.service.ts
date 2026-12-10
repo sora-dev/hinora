@@ -15,8 +15,10 @@ import {
   BackupType,
   Prisma,
 } from '@prisma/client';
-import { createHash, randomUUID } from 'node:crypto';
+import * as bcrypt from 'bcrypt';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { deflateRawSync } from 'node:zlib';
+import { decryptBackupJson, encryptBackupJson } from '../common/secret-box';
 import { OrganizationSettingsService } from '../organization-settings/organization-settings.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SupabaseStorageService } from '../storage/supabase-storage.service';
@@ -145,7 +147,7 @@ export class BackupsService implements OnModuleInit, OnModuleDestroy {
     });
 
     try {
-      const snapshot = await this.createSnapshot();
+      const snapshot = this.sanitizeSnapshot(await this.createSnapshot());
       const serialized = this.stableStringify(snapshot);
       const completed = await this.prisma.backupRecord.update({
         where: { id: row.id },
@@ -197,19 +199,17 @@ export class BackupsService implements OnModuleInit, OnModuleDestroy {
     if (row.status !== BackupStatus.SUCCESS || !row.payload) {
       throw new BadRequestException('This backup is not available for download.');
     }
+    const snapshot = this.sanitizeSnapshot(row.payload as Snapshot);
+    const inner = JSON.stringify({
+      format: 'HINORA-BACKUP',
+      checksum: createHash('sha256')
+        .update(this.stableStringify(snapshot))
+        .digest('hex'),
+      backup: snapshot,
+    });
     return {
       fileName: `${row.backupId}.hbak`,
-      buffer: Buffer.from(
-        JSON.stringify(
-          {
-            format: 'HINORA-BACKUP',
-            checksum: row.checksum,
-            backup: row.payload,
-          },
-          null,
-          2,
-        ),
-      ),
+      buffer: encryptBackupJson(inner),
     };
   }
 
@@ -223,7 +223,8 @@ export class BackupsService implements OnModuleInit, OnModuleDestroy {
       backup?: Snapshot;
     };
     try {
-      envelope = JSON.parse(file.buffer.toString('utf8')) as typeof envelope;
+      const decoded = decryptBackupJson(file.buffer);
+      envelope = JSON.parse(decoded) as typeof envelope;
     } catch {
       throw new BadRequestException('The uploaded backup is not valid JSON.');
     }
@@ -236,6 +237,7 @@ export class BackupsService implements OnModuleInit, OnModuleDestroy {
     if (checksum !== envelope.checksum) {
       throw new BadRequestException('Backup integrity verification failed.');
     }
+    envelope.backup = this.sanitizeSnapshot(envelope.backup);
     const createdAt = new Date(envelope.backup.createdAt);
     const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
     const serialized = JSON.stringify(envelope.backup);
@@ -654,147 +656,252 @@ export class BackupsService implements OnModuleInit, OnModuleDestroy {
               : null,
         })),
       );
-    return {
+    return this.sanitizeSnapshot({
       version: 1,
       createdAt: new Date().toISOString(),
       includedItems,
       data: JSON.parse(JSON.stringify(data)) as Record<string, unknown>,
-    };
+    });
+  }
+
+  private sanitizeSnapshot(snapshot: Snapshot): Snapshot {
+    const data = { ...(snapshot.data ?? {}) };
+    delete data.sessions;
+    delete data.userSessions;
+    delete data.emailOtps;
+    delete data.emailOtp;
+    if (Array.isArray(data.users)) {
+      data.users = data.users.map((raw) => {
+        if (!raw || typeof raw !== 'object') {
+          return raw;
+        }
+        const user = { ...(raw as Record<string, unknown>) };
+        delete user.password;
+        return user;
+      });
+    }
+    if (Array.isArray(data.organizationSettings)) {
+      data.organizationSettings = data.organizationSettings.map((raw) =>
+        this.stripSmtpPass(raw),
+      );
+    }
+    return { ...snapshot, data };
+  }
+
+  private stripSmtpPass(raw: unknown) {
+    if (!raw || typeof raw !== 'object') {
+      return raw;
+    }
+    const row = { ...(raw as Record<string, unknown>) };
+    if (row.systemSettings && typeof row.systemSettings === 'object') {
+      const systemSettings = {
+        ...(row.systemSettings as Record<string, unknown>),
+      };
+      delete systemSettings.smtpPass;
+      row.systemSettings = systemSettings;
+    }
+    return row;
+  }
+
+  private async hydrateUsersForRestore(value: unknown) {
+    if (!Array.isArray(value)) {
+      return value;
+    }
+    const rows = await Promise.all(
+      value.map(async (raw) => {
+        if (!raw || typeof raw !== 'object' || !('id' in raw)) {
+          return raw;
+        }
+        const user = { ...(raw as Record<string, unknown>) };
+        delete user.password;
+        const existing = await this.prisma.user.findUnique({
+          where: { id: String(user.id) },
+          select: { password: true },
+        });
+        if (existing?.password) {
+          user.password = existing.password;
+        } else {
+          user.password = await bcrypt.hash(randomBytes(32).toString('hex'), 10);
+          user.mustChangePassword = true;
+        }
+        return user;
+      }),
+    );
+    return rows;
+  }
+
+  private async preserveSmtpPass(value: unknown) {
+    if (!Array.isArray(value)) {
+      return value;
+    }
+    return Promise.all(
+      value.map(async (raw) => {
+        const stripped = this.stripSmtpPass(raw);
+        if (!stripped || typeof stripped !== 'object' || !('id' in stripped)) {
+          return stripped;
+        }
+        const row = { ...(stripped as Record<string, unknown>) };
+        const existing = await this.prisma.organizationSettings.findUnique({
+          where: { id: String(row.id) },
+          select: { systemSettings: true },
+        });
+        const current =
+          existing?.systemSettings &&
+          typeof existing.systemSettings === 'object' &&
+          !Array.isArray(existing.systemSettings)
+            ? (existing.systemSettings as Record<string, unknown>)
+            : {};
+        const incoming =
+          row.systemSettings &&
+          typeof row.systemSettings === 'object' &&
+          !Array.isArray(row.systemSettings)
+            ? (row.systemSettings as Record<string, unknown>)
+            : {};
+        row.systemSettings = {
+          ...incoming,
+          smtpPass:
+            typeof current.smtpPass === 'string' ? current.smtpPass : '',
+        };
+        return row;
+      }),
+    );
   }
 
   private async restoreSnapshot(snapshot: Snapshot, backupCreatedAt: Date) {
     if (!snapshot || snapshot.version !== 1 || !snapshot.data) {
       throw new BadRequestException('Unsupported or damaged backup payload.');
     }
+    const sanitized = this.sanitizeSnapshot(snapshot);
     await this.restoreRows(
       this.prisma.organizationSettings,
-      snapshot.data.organizationSettings,
+      await this.preserveSmtpPass(sanitized.data.organizationSettings),
     );
-    await this.restoreRows(this.prisma.roleDefinition, snapshot.data.roles);
+    const users = await this.hydrateUsersForRestore(sanitized.data.users);
+    await this.restoreRows(this.prisma.roleDefinition, sanitized.data.roles);
     await this.restoreRows(
       this.prisma.roleModulePermission,
-      snapshot.data.rolePermissions,
+      sanitized.data.rolePermissions,
     );
-      await this.restoreRows(this.prisma.user, snapshot.data.users, [
+      await this.restoreRows(this.prisma.user, users, [
         'departmentId',
         'locationId',
         'reportsToUserId',
       ]);
-      await this.restoreRows(this.prisma.location, snapshot.data.locations, [
+      await this.restoreRows(this.prisma.location, sanitized.data.locations, [
         'managerUserId',
       ]);
-      await this.restoreRows(this.prisma.department, snapshot.data.departments, [
+      await this.restoreRows(this.prisma.department, sanitized.data.departments, [
         'parentDepartmentId',
         'headUserId',
         'locationId',
       ]);
-      await this.restoreRows(this.prisma.category, snapshot.data.categories, [
+      await this.restoreRows(this.prisma.category, sanitized.data.categories, [
         'parentId',
       ]);
-      await this.restoreRows(this.prisma.location, snapshot.data.locations);
-      await this.restoreRows(this.prisma.department, snapshot.data.departments);
-      await this.restoreRows(this.prisma.category, snapshot.data.categories);
-      await this.restoreRows(this.prisma.user, snapshot.data.users);
-      await this.restoreRows(this.prisma.policy, snapshot.data.policies);
-      await this.restoreRows(this.prisma.assessment, snapshot.data.assessments);
+      await this.restoreRows(this.prisma.location, sanitized.data.locations);
+      await this.restoreRows(this.prisma.department, sanitized.data.departments);
+      await this.restoreRows(this.prisma.category, sanitized.data.categories);
+      await this.restoreRows(this.prisma.user, users);
+      await this.restoreRows(this.prisma.policy, sanitized.data.policies);
+      await this.restoreRows(this.prisma.assessment, sanitized.data.assessments);
       await this.restoreRows(
         this.prisma.assessmentQuestion,
-        snapshot.data.questions,
+        sanitized.data.questions,
       );
       await this.restoreRows(
         this.prisma.assessmentQuestionOption,
-        snapshot.data.options,
+        sanitized.data.options,
       );
       await this.restoreRows(
         this.prisma.policyAssignment,
-        snapshot.data.assignments,
+        sanitized.data.assignments,
         [],
         true,
       );
       await this.restoreRows(
         this.prisma.policyReadingProgress,
-        snapshot.data.readingProgress,
+        sanitized.data.readingProgress,
         [],
         true,
       );
       await this.restoreRows(
         this.prisma.policyBookmark,
-        snapshot.data.policyBookmarks,
+        sanitized.data.policyBookmarks,
         [],
         true,
       );
       await this.restoreRows(
         this.prisma.bookmarkCollection,
-        snapshot.data.bookmarkCollections,
+        sanitized.data.bookmarkCollections,
         [],
         true,
       );
       await this.restoreRows(
         this.prisma.testResult,
-        snapshot.data.testResults,
+        sanitized.data.testResults,
         [],
         true,
       );
       await this.restoreRows(
         this.prisma.certificate,
-        snapshot.data.certificates,
+        sanitized.data.certificates,
         [],
         true,
       );
       await this.restoreRows(
         this.prisma.assessmentDraft,
-        snapshot.data.assessmentDrafts,
+        sanitized.data.assessmentDrafts,
         [],
         true,
       );
       await this.restoreRows(
         this.prisma.auditLog,
-        snapshot.data.auditLogs,
+        sanitized.data.auditLogs,
         [],
         true,
       );
       await this.restoreRows(
         this.prisma.reportHistory,
-        snapshot.data.reportHistory,
+        sanitized.data.reportHistory,
         [],
         true,
       );
       await this.restoreRows(
         this.prisma.notificationMessage,
-        snapshot.data.notificationMessages,
+        sanitized.data.notificationMessages,
         [],
         true,
       );
       await this.restoreRows(
         this.prisma.notificationBatch,
-        snapshot.data.notificationBatches,
+        sanitized.data.notificationBatches,
         [],
         true,
       );
       await this.restoreRows(
         this.prisma.notificationRule,
-        snapshot.data.notificationRules,
+        sanitized.data.notificationRules,
         [],
         true,
       );
-    if (!Array.isArray(snapshot.data.assignments)) {
+    if (!Array.isArray(sanitized.data.assignments)) {
       await this.prisma.policyAssignment.deleteMany({
         where: { createdAt: { gt: backupCreatedAt } },
       });
     }
-    if (!Array.isArray(snapshot.data.notificationMessages)) {
+    if (!Array.isArray(sanitized.data.notificationMessages)) {
       await this.prisma.notificationMessage.deleteMany({
         where: { createdAt: { gt: backupCreatedAt } },
       });
     }
-    if (!Array.isArray(snapshot.data.notificationBatches)) {
+    if (!Array.isArray(sanitized.data.notificationBatches)) {
       await this.prisma.notificationBatch.deleteMany({
         where: { createdAt: { gt: backupCreatedAt } },
       });
     }
 
-    if (Array.isArray(snapshot.data.files)) {
-      for (const value of snapshot.data.files) {
+    if (Array.isArray(sanitized.data.files)) {
+      for (const value of sanitized.data.files) {
         if (!value || typeof value !== 'object') continue;
         const file = value as Record<string, unknown>;
         if (
@@ -892,7 +999,9 @@ export class BackupsService implements OnModuleInit, OnModuleDestroy {
       });
     }
     if (categories.includes('config')) {
-      payload.config = await this.prisma.organizationSettings.findMany();
+      payload.config = (await this.prisma.organizationSettings.findMany()).map(
+        (row) => this.stripSmtpPass(row),
+      );
     }
     if (categories.includes('audit')) {
       payload.audit = await this.prisma.auditLog.findMany({

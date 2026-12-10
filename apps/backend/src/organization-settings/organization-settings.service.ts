@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { decryptSecret, encryptSecret, isEncryptedSecret } from '../common/secret-box';
 import { PrismaService } from '../prisma/prisma.service';
 
 const DEFAULT_ID = 'default';
@@ -112,7 +113,7 @@ export const defaultSecuritySettings: SecuritySettings = {
   mfaPolicy: 'optional',
   authMethods: {
     email: true,
-    totp: true,
+    totp: false,
   },
   ipPolicy: 'any',
 };
@@ -410,10 +411,12 @@ export class OrganizationSettingsService {
     }
 
     const incomingPass = typeof raw.smtpPass === 'string' ? raw.smtpPass : '';
-    const smtpPass =
-      incomingPass.trim().length > 0
+    const looksMasked = /^[•*]+$/.test(incomingPass.trim());
+    const storedPass =
+      incomingPass.trim().length > 0 && !looksMasked
         ? incomingPass
         : (options?.existingPass ?? incomingPass);
+    const smtpPassPlain = storedPass.trim() ? decryptSecret(storedPass) : '';
     const smtpPort = this.oneOf(
       typeof raw.smtpPort === 'number' ? String(raw.smtpPort) : raw.smtpPort,
       ['25', '465', '587', '2525'] as const,
@@ -447,8 +450,8 @@ export class OrganizationSettingsService {
         smtpPort === '465' ? true : defaultSystemSettings.smtpSecure,
       ),
       smtpUser: smtpUser || defaultSystemSettings.smtpUser,
-      smtpPass: options?.includePassword ? smtpPass : '',
-      smtpPassSet: smtpPass.trim().length > 0,
+      smtpPass: options?.includePassword ? smtpPassPlain : '',
+      smtpPassSet: smtpPassPlain.trim().length > 0 || isEncryptedSecret(storedPass),
       auditLogRetention: this.oneOf(
         raw.auditLogRetention,
         auditLogRetentionValues,
@@ -463,8 +466,11 @@ export class OrganizationSettingsService {
   }
 
   private toStoredSystem(settings: SystemSettings): Prisma.InputJsonValue {
-    const { smtpPassSet: _smtpPassSet, ...stored } = settings;
-    return stored as Prisma.InputJsonValue;
+    const { smtpPassSet: _smtpPassSet, smtpPass, ...rest } = settings;
+    return {
+      ...rest,
+      smtpPass: encryptSecret(smtpPass),
+    } as Prisma.InputJsonValue;
   }
 
   private async ensureRow() {

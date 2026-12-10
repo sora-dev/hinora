@@ -9,7 +9,10 @@ import {
   PolicyDocumentType,
   PolicyStatus,
   Prisma,
+  Role,
 } from '@prisma/client';
+import type { AuthUser } from '../auth/auth-user';
+import { assertPolicyFileContents } from './policy-upload';
 import * as fs from 'node:fs';
 import { join } from 'node:path';
 import { PolicyAnalysisService } from './policy-analysis.service';
@@ -47,16 +50,13 @@ export class PoliciesService {
     private readonly organizationSettings: OrganizationSettingsService,
   ) {}
 
-  async listPolicies(query: ListPoliciesQuery, actorUserId?: string) {
+  async listPolicies(query: ListPoliciesQuery, actor: AuthUser) {
     const page = this.parsePositiveInt(query.page, 1);
     const pageSize = this.parsePositiveInt(query.pageSize, 10);
     const search = this.normalizeOptionalString(query.search);
     const categoryId = this.normalizeOptionalString(query.categoryId);
     const status = this.parseOptionalPolicyStatus(query.status);
-    const assignedPolicyIds = await this.resolveAssignedPolicyIds(
-      query,
-      actorUserId,
-    );
+    const assignedPolicyIds = await this.resolveAssignedPolicyIds(query, actor);
 
     if (assignedPolicyIds && assignedPolicyIds.length === 0) {
       const categories = await this.prisma.category.findMany({
@@ -192,6 +192,7 @@ export class PoliciesService {
         'file buffer is missing. Policy uploads must use memory storage.',
       );
     }
+    file.mimetype = assertPolicyFileContents(file);
 
     const now = new Date();
     const review = new Date(now);
@@ -281,6 +282,7 @@ export class PoliciesService {
         'file buffer is missing. Policy uploads must use memory storage.',
       );
     }
+    file.mimetype = assertPolicyFileContents(file);
 
     const title = this.readRequiredString(body.title, 'title');
     const description = this.normalizeOptionalString(body.description);
@@ -355,6 +357,9 @@ export class PoliciesService {
       throw new BadRequestException(
         'file buffer is missing. Policy uploads must use memory storage.',
       );
+    }
+    if (file) {
+      file.mimetype = assertPolicyFileContents(file);
     }
 
     const title = this.readRequiredString(body.title, 'title');
@@ -438,9 +443,9 @@ export class PoliciesService {
   async getPolicyFile(
     id: string,
     query: ListPoliciesQuery = {},
-    actorUserId?: string,
+    actor: AuthUser,
   ) {
-    await this.assertLibraryAccess(id, query, actorUserId);
+    await this.assertLibraryAccess(id, query, actor);
     const policy = await this.findPolicyById(id);
 
     if (!policy) {
@@ -477,13 +482,9 @@ export class PoliciesService {
   async getPolicyById(
     id: string,
     query: ListPoliciesQuery = {},
-    actorUserId?: string,
+    actor: AuthUser,
   ) {
-    const assignedPolicyIds = await this.assertLibraryAccess(
-      id,
-      query,
-      actorUserId,
-    );
+    const assignedPolicyIds = await this.assertLibraryAccess(id, query, actor);
     const foundPolicy = await this.findPolicyById(id);
 
     if (!foundPolicy) {
@@ -563,32 +564,22 @@ export class PoliciesService {
 
   private async resolveAssignedPolicyIds(
     query: ListPoliciesQuery,
-    actorUserId?: string,
+    actor: AuthUser,
   ) {
-    if (!this.isAssignedLibraryQuery(query)) {
+    const restrictToAssigned = actor.role === Role.EMPLOYEE;
+    if (!restrictToAssigned && !this.isAssignedLibraryQuery(query)) {
       return null;
     }
 
-    const userId =
-      this.normalizeOptionalString(actorUserId) ??
-      this.normalizeOptionalString(query.userId);
-
-    if (!userId) {
-      return [];
-    }
-
-    return this.policyAssignments.assignedPolicyIdsForUser(userId);
+    return this.policyAssignments.assignedPolicyIdsForUser(actor.id);
   }
 
   private async assertLibraryAccess(
     policyId: string,
     query: ListPoliciesQuery,
-    actorUserId?: string,
+    actor: AuthUser,
   ) {
-    const assignedPolicyIds = await this.resolveAssignedPolicyIds(
-      query,
-      actorUserId,
-    );
+    const assignedPolicyIds = await this.resolveAssignedPolicyIds(query, actor);
 
     if (!assignedPolicyIds) {
       return null;

@@ -2,7 +2,6 @@ import {
   Body,
   Controller,
   Get,
-  Headers,
   Param,
   Patch,
   Post,
@@ -12,11 +11,25 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { Role } from '@prisma/client';
 import { memoryStorage } from 'multer';
 import type { Response } from 'express';
+import { CurrentUser, type AuthUser } from '../auth/auth-user';
+import { Roles } from '../auth/roles.decorator';
 import { PoliciesService } from './policies.service';
+import {
+  policyFileResponseHeaders,
+  policyUploadFileFilter,
+} from './policy-upload';
 
 const policyUploadStorage = memoryStorage();
+const policyUploadInterceptor = FileInterceptor('file', {
+  storage: policyUploadStorage,
+  limits: {
+    fileSize: 50 * 1024 * 1024,
+  },
+  fileFilter: policyUploadFileFilter,
+});
 
 @Controller('policies')
 export class PoliciesController {
@@ -25,33 +38,21 @@ export class PoliciesController {
   @Get()
   listPolicies(
     @Query() query: Record<string, string | undefined>,
-    @Headers('x-hinora-user-id') userId?: string,
+    @CurrentUser() actor: AuthUser,
   ) {
-    return this.policiesService.listPolicies(query, userId);
+    return this.policiesService.listPolicies(query, actor);
   }
 
+  @Roles(Role.ADMIN)
   @Post('extract-preview')
-  @UseInterceptors(
-    FileInterceptor('file', {
-      storage: policyUploadStorage,
-      limits: {
-        fileSize: 50 * 1024 * 1024,
-      },
-    }),
-  )
+  @UseInterceptors(policyUploadInterceptor)
   extractPreview(@UploadedFile() file: Express.Multer.File | undefined) {
     return this.policiesService.extractPreview(file);
   }
 
+  @Roles(Role.ADMIN)
   @Post('upload')
-  @UseInterceptors(
-    FileInterceptor('file', {
-      storage: policyUploadStorage,
-      limits: {
-        fileSize: 50 * 1024 * 1024,
-      },
-    }),
-  )
+  @UseInterceptors(policyUploadInterceptor)
   uploadPolicy(
     @UploadedFile() file: Express.Multer.File | undefined,
     @Body() body: Record<string, unknown>,
@@ -59,15 +60,9 @@ export class PoliciesController {
     return this.policiesService.uploadPolicy(file, body);
   }
 
+  @Roles(Role.ADMIN)
   @Patch(':id')
-  @UseInterceptors(
-    FileInterceptor('file', {
-      storage: policyUploadStorage,
-      limits: {
-        fileSize: 50 * 1024 * 1024,
-      },
-    }),
-  )
+  @UseInterceptors(policyUploadInterceptor)
   updatePolicy(
     @Param('id') id: string,
     @UploadedFile() file: Express.Multer.File | undefined,
@@ -80,23 +75,23 @@ export class PoliciesController {
   async getPolicyFile(
     @Param('id') id: string,
     @Query() query: Record<string, string | undefined>,
-    @Headers('x-hinora-user-id') userId: string | undefined,
+    @CurrentUser() actor: AuthUser,
     @Res() response: Response,
   ) {
-    const result = await this.policiesService.getPolicyFile(id, query, userId);
+    const result = await this.policiesService.getPolicyFile(id, query, actor);
 
     if (result.kind === 'redirect') {
       return response.redirect(result.url);
     }
 
-    response.setHeader('Content-Type', result.contentType);
-    response.setHeader(
-      'Content-Disposition',
-      `inline; filename="${result.fileName.replace(/"/g, '')}"`,
-    );
+    const headers = policyFileResponseHeaders(result.fileName, result.contentType);
+    response.setHeader('Content-Type', headers.contentType);
+    response.setHeader('Content-Disposition', headers.contentDisposition);
+    response.setHeader('X-Content-Type-Options', 'nosniff');
     return response.send(result.buffer);
   }
 
+  @Roles(Role.ADMIN)
   @Post(':id/reanalyze')
   reanalyzePolicy(
     @Param('id') id: string,
@@ -109,8 +104,8 @@ export class PoliciesController {
   getPolicy(
     @Param('id') id: string,
     @Query() query: Record<string, string | undefined>,
-    @Headers('x-hinora-user-id') userId?: string,
+    @CurrentUser() actor: AuthUser,
   ) {
-    return this.policiesService.getPolicyById(id, query, userId);
+    return this.policiesService.getPolicyById(id, query, actor);
   }
 }

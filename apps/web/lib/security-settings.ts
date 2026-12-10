@@ -40,7 +40,7 @@ export const defaultSecuritySettings: SecuritySettings = {
   mfaPolicy: "optional",
   authMethods: {
     email: true,
-    totp: true,
+    totp: false,
   },
   ipPolicy: "any",
 };

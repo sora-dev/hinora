@@ -887,7 +887,6 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
           lastName: profileForm.lastName.trim(),
           preferredName: profileForm.preferredName.trim() || null,
           jobTitle: profileForm.jobTitle.trim() || null,
-          email: profileForm.email.trim(),
           phone: profileForm.phone.trim() || null,
         }),
       });
@@ -1041,13 +1040,18 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
       if (!response.ok) {
         throw new Error(payload?.message ?? "Unable to confirm that code.");
       }
-      setProfileUser((current) =>
-        current ? { ...current, mfaEmailEnabled: Boolean(payload?.mfaEmailEnabled) } : current,
-      );
+      const enabled = Boolean(payload?.mfaEmailEnabled);
+      setProfileUser((current) => (current ? { ...current, mfaEmailEnabled: enabled } : current));
       setMfaToken("");
       setMfaCode("");
       setMfaDebug("");
-      setMfaMessage({ type: "success", text: "Email codes are on. You’ll need a code at the next sign-in." });
+      setMfaDisablePassword("");
+      setMfaMessage({
+        type: "success",
+        text: enabled
+          ? "Email codes are on. You’ll need a code at the next sign-in."
+          : "Email codes are off.",
+      });
     } catch (error: unknown) {
       setMfaMessage({
         type: "error",
@@ -1073,9 +1077,24 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ userId, password: mfaDisablePassword }),
       });
-      const payload = (await response.json().catch(() => null)) as { message?: string } | null;
+      const payload = (await response.json().catch(() => null)) as {
+        message?: string;
+        mfaToken?: string;
+        debugCode?: string;
+        mfaEmailEnabled?: boolean;
+      } | null;
       if (!response.ok) {
         throw new Error(payload?.message ?? "Unable to turn off email codes.");
+      }
+      if (payload?.mfaToken) {
+        setMfaToken(payload.mfaToken);
+        setMfaDebug(payload.debugCode ?? "");
+        setMfaCode("");
+        setMfaMessage({
+          type: "success",
+          text: "Enter the code we emailed you to finish turning off email codes.",
+        });
+        return;
       }
       setProfileUser((current) => (current ? { ...current, mfaEmailEnabled: false } : current));
       setMfaDisablePassword("");
@@ -1407,8 +1426,7 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
                           label="Email Address"
                           value={profileForm.email || profileEmail}
                           type="email"
-                          editing={isEditingProfile}
-                          onChange={(value) => updateProfileField("email", value)}
+                          locked
                         />
                         <Field
                           label="Phone Number"
@@ -1629,7 +1647,7 @@ export default function ProfileExperience({ variant }: ProfileExperienceProps) {
                         onClick={() => void confirmEmailMfa()}
                         className="inline-flex h-11 items-center justify-center rounded-xl bg-[var(--color-active-menu)] px-4 text-sm font-semibold text-white disabled:opacity-60"
                       >
-                        {mfaBusy ? "Confirming..." : "Confirm email codes"}
+                        {mfaBusy ? "Confirming..." : "Confirm code"}
                       </button>
                     </div>
                   ) : !enabled ? (

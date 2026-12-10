@@ -13,17 +13,21 @@ export class MailService {
   async sendOtpEmail(input: {
     to: string;
     code: string;
-    purpose: 'login' | 'enroll';
+    purpose: 'login' | 'enroll' | 'disable';
   }) {
     const smtp = await this.resolveSmtp();
     const subject =
       input.purpose === 'enroll'
         ? 'Confirm email codes for Hinora'
-        : 'Your Hinora sign-in code';
+        : input.purpose === 'disable'
+          ? 'Confirm turning off Hinora email codes'
+          : 'Your Hinora sign-in code';
     const intro =
       input.purpose === 'enroll'
         ? 'Use this code to turn on email verification for your Hinora account.'
-        : 'Use this code to finish signing in to Hinora.';
+        : input.purpose === 'disable'
+          ? 'Use this code to confirm turning off email verification on your Hinora account.'
+          : 'Use this code to finish signing in to Hinora.';
 
     const html = `
       <div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;color:#0f172a">

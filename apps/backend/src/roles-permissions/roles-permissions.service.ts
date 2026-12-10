@@ -470,6 +470,51 @@ export class RolesPermissionsService {
     };
   }
 
+  async listSidebarModulesForUser(userId: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { role: true, roleTitle: true },
+    });
+
+    if (!user) {
+      throw new NotFoundException('Your account was not found.');
+    }
+
+    if (!user.roleTitle) {
+      return {
+        roleTitle: '',
+        modules: [] as string[],
+        portal: user.role === Role.ADMIN ? 'admin' : 'employee',
+      };
+    }
+
+    const payload = await this.listSidebarModules({ roleTitle: user.roleTitle });
+    return {
+      ...payload,
+      portal: user.role === Role.ADMIN ? 'admin' : payload.portal,
+    };
+  }
+
+  async actorHasAdminPortal(userId: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { role: true, roleTitle: true },
+    });
+
+    if (!user) {
+      return false;
+    }
+    if (user.role === Role.ADMIN) {
+      return true;
+    }
+
+    const redirectTo = await this.resolveLoginRedirect(
+      user.roleTitle,
+      user.role,
+    );
+    return redirectTo.startsWith('/admin');
+  }
+
   async resolveLoginRedirect(roleTitle: string, fallbackRole: Role) {
     const role = await this.prisma.roleDefinition.findUnique({
       where: { name: roleTitle },

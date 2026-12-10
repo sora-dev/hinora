@@ -1,9 +1,11 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma, Role, UserStatus, type User } from '@prisma/client';
+import type { AuthUser } from '../auth/auth-user';
 import * as bcrypt from 'bcrypt';
 import { mkdir, readdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -276,7 +278,8 @@ export class UsersService {
     };
   }
 
-  async getUser(id: string) {
+  async getUser(id: string, actor: AuthUser) {
+    this.assertSelfOrAdmin(actor, id);
     const user = await this.prisma.user.findUnique({
       where: { id },
       include: userInclude,
@@ -289,9 +292,20 @@ export class UsersService {
     return this.toUserResponse(user);
   }
 
-  async updateUser(id: string, body: Record<string, unknown>) {
+  async updateUser(id: string, body: Record<string, unknown>, actor: AuthUser) {
+    this.assertSelfOrAdmin(actor, id);
     await this.ensureUserExists(id);
-    const input = await this.parseUpdateInput(body);
+    const isSelf = actor.id === id;
+    const canManageAccess = actor.role === Role.ADMIN && !isSelf;
+    const input = await this.parseUpdateInput(
+      canManageAccess ? body : this.selfProfileBody(body),
+    );
+    if (!canManageAccess) {
+      delete input.role;
+      delete input.roleTitle;
+      delete input.status;
+      delete input.email;
+    }
 
     if (input.reportsToUserId && input.reportsToUserId === id) {
       throw new BadRequestException('A user cannot report to themselves.');
@@ -356,24 +370,40 @@ export class UsersService {
     return this.toUserResponse(user);
   }
 
-  async updatePassword(id: string, body: Record<string, unknown>) {
+  async updatePassword(
+    id: string,
+    body: Record<string, unknown>,
+    actor: AuthUser,
+  ) {
     const existing = await this.prisma.user.findUnique({ where: { id } });
     if (!existing) {
       throw new NotFoundException(`User ${id} was not found.`);
     }
 
-    if (typeof body.currentPassword === 'string' && body.currentPassword.trim()) {
-      const matches = await bcrypt.compare(body.currentPassword, existing.password);
+    const isSelf = actor.id === id;
+    const isAdminReset = actor.role === Role.ADMIN && !isSelf;
+    if (!isSelf && !isAdminReset) {
+      throw new ForbiddenException('You can only change your own password.');
+    }
+
+    if (isSelf) {
+      const currentPassword =
+        typeof body.currentPassword === 'string' ? body.currentPassword : '';
+      if (!currentPassword) {
+        throw new BadRequestException('Current password is required.');
+      }
+      const matches = await bcrypt.compare(currentPassword, existing.password);
       if (!matches) {
         throw new BadRequestException('Current password is incorrect.');
       }
     }
 
     const password = await this.readSecurePassword(body.password, 'password');
-    const mustChangePassword =
-      typeof body.mustChangePassword === 'boolean'
+    const mustChangePassword = isAdminReset
+      ? typeof body.mustChangePassword === 'boolean'
         ? body.mustChangePassword
-        : true;
+        : true
+      : false;
     const hashedPassword = await bcrypt.hash(password, 10);
 
     const data: {
@@ -399,7 +429,41 @@ export class UsersService {
     return this.toUserResponse(user);
   }
 
-  async uploadAvatar(id: string, file?: Express.Multer.File) {
+  async resetMfa(id: string, actor: AuthUser) {
+    if (actor.role !== Role.ADMIN) {
+      throw new ForbiddenException('Only an administrator can reset MFA.');
+    }
+    await this.ensureUserExists(id);
+
+    const now = new Date();
+    const mfaBypassUntil = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+
+    await this.prisma.emailOtp.updateMany({
+      where: { userId: id, consumedAt: null },
+      data: { consumedAt: now },
+    });
+
+    const user = await this.prisma.user.update({
+      where: { id },
+      data: {
+        mfaEmailEnabled: false,
+        mfaBypassUntil,
+      },
+      include: userInclude,
+    });
+
+    void this.activityService.recordKind(id, UserActivityKind.PROFILE, {
+      title: 'MFA Reset',
+      description: `Administrator ${actor.email} disabled email MFA for this account`,
+      extra:
+        'The user can sign in with password only until they re-enable MFA from Profile, or until the bypass expires.',
+    });
+
+    return this.toUserResponse(user);
+  }
+
+  async uploadAvatar(id: string, file: Express.Multer.File | undefined, actor: AuthUser) {
+    this.assertSelfOrAdmin(actor, id);
     await this.ensureUserExists(id);
     if (!file?.buffer?.length) {
       throw new BadRequestException('An image file is required.');
@@ -484,9 +548,40 @@ export class UsersService {
       avatarUrl: user.avatarUrl,
       preferences: user.preferences,
       mfaEmailEnabled: user.mfaEmailEnabled,
+      mfaBypassUntil: user.mfaBypassUntil,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
     };
+  }
+
+  private assertSelfOrAdmin(actor: AuthUser, userId: string) {
+    if (actor.id === userId || actor.role === Role.ADMIN) {
+      return;
+    }
+    throw new ForbiddenException('You can only access your own account.');
+  }
+
+  private selfProfileBody(body: Record<string, unknown>) {
+    const blocked = [
+      'email',
+      'role',
+      'roleTitle',
+      'status',
+      'mfaEmailEnabled',
+      'enableMfa',
+      'username',
+      'departmentId',
+      'department',
+      'locationId',
+      'reportsToUserId',
+      'employeeId',
+      'dateHired',
+    ];
+    const next: Record<string, unknown> = { ...body };
+    for (const key of blocked) {
+      delete next[key];
+    }
+    return next;
   }
 
   private async ensureUserExists(id: string) {

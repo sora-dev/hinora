@@ -25,6 +25,7 @@ import {
   rememberPrefsUser,
 } from "../lib/profile-preferences";
 import { useLightSidebar } from "../lib/use-light-sidebar";
+import { getHinoraSession } from "../components/dashboard/session";
 
 const testAccounts = [
   {
@@ -153,7 +154,9 @@ export default function Home() {
   const [emailHint, setEmailHint] = useState("");
   const [otpCode, setOtpCode] = useState("");
   const [debugCode, setDebugCode] = useState("");
+  const [restoringSession, setRestoringSession] = useState(true);
 
+  const showTestAccounts = process.env.NODE_ENV === "development";
   const helperText = testAccounts.map((account) => `${account.label}: ${account.email} / ${account.password}`);
   const lightHero = useLightSidebar();
 
@@ -162,7 +165,18 @@ export default function Home() {
     if (cached) {
       applyDisplayPreferences(cached);
     }
-  }, []);
+
+    const session = getHinoraSession();
+    if (session?.accessToken) {
+      const next =
+        session.redirectTo?.trim() ||
+        (session.role === "ADMIN" ? "/admin/dashboard" : "/employee/dashboard");
+      router.replace(next);
+      return;
+    }
+
+    setRestoringSession(false);
+  }, [router]);
 
   const handleSubmit = async (event: LoginFormSubmitEvent) => {
     event.preventDefault();
@@ -288,6 +302,14 @@ export default function Home() {
       setIsSubmitting(false);
     }
   };
+
+  if (restoringSession) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-[var(--color-background)] text-sm font-medium text-slate-500">
+        Continuing your session…
+      </main>
+    );
+  }
 
   return (
     <main className="grid min-h-screen bg-[var(--color-background)] xl:grid-cols-[minmax(360px,48%)_minmax(420px,52%)]">
@@ -432,10 +454,11 @@ export default function Home() {
 
             {errorMessage ? <p className="-mt-1 text-sm font-semibold text-red-600">{errorMessage}</p> : null}
 
+            {showTestAccounts ? (
             <div className="rounded-2xl border border-slate-200 bg-white/80 p-4">
               <div className="mb-3 flex flex-col gap-1">
                 <strong className="text-[0.98rem] text-slate-800">Test Access</strong>
-                <span className="text-[0.82rem] leading-6 text-slate-500">These accounts are now checked against Supabase</span>
+                <span className="text-[0.82rem] leading-6 text-slate-500">Local development only. These accounts are not shown in production.</span>
               </div>
 
               <ul className="space-y-2.5">
@@ -475,6 +498,7 @@ export default function Home() {
                 Inactive and locked accounts remain blocked by the real login rules.
               </p>
             </div>
+            ) : null}
 
             <div className="flex items-center gap-4 text-slate-300" aria-hidden="true">
               <span className="h-px flex-1 bg-current" />

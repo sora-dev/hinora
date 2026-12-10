@@ -1,23 +1,6 @@
-import { Body, Controller, Get, Headers, Param, Put, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, Put, Query } from '@nestjs/common';
+import { CurrentUser, type AuthUser } from '../auth/auth-user';
 import { ReadingProgressService } from './reading-progress.service';
-
-function withActor(
-  input: Record<string, unknown>,
-  userId?: string,
-  email?: string,
-) {
-  return {
-    ...input,
-    userId:
-      typeof input.userId === 'string' && input.userId.trim()
-        ? input.userId
-        : userId,
-    email:
-      typeof input.email === 'string' && input.email.trim()
-        ? input.email
-        : email,
-  };
-}
 
 @Controller('reading-progress')
 export class ReadingProgressController {
@@ -26,31 +9,37 @@ export class ReadingProgressController {
   @Get()
   listForUser(
     @Query() query: Record<string, unknown>,
-    @Headers('x-hinora-user-id') userId?: string,
-    @Headers('x-hinora-user-email') email?: string,
+    @CurrentUser() actor: AuthUser,
   ) {
-    return this.readingProgressService.listForUser(withActor(query, userId, email));
+    return this.readingProgressService.listForUser({
+      ...query,
+      userId: actor.id,
+      email: actor.email,
+    });
   }
 
   @Get(':policyId')
   getForUserPolicy(
     @Param('policyId') policyId: string,
     @Query() query: Record<string, unknown>,
-    @Headers('x-hinora-user-id') userId?: string,
-    @Headers('x-hinora-user-email') email?: string,
+    @CurrentUser() actor: AuthUser,
   ) {
-    return this.readingProgressService.getForUserPolicy(
-      policyId,
-      withActor(query, userId, email),
-    );
+    return this.readingProgressService.getForUserPolicy(policyId, {
+      ...query,
+      userId: actor.id,
+      email: actor.email,
+    });
   }
 
   @Put()
   upsertProgress(
     @Body() body: Record<string, unknown>,
-    @Headers('x-hinora-user-id') userId?: string,
-    @Headers('x-hinora-user-email') email?: string,
+    @CurrentUser() actor: AuthUser,
   ) {
-    return this.readingProgressService.upsertProgress(withActor(body, userId, email));
+    return this.readingProgressService.upsertProgress({
+      ...body,
+      userId: actor.id,
+      email: actor.email,
+    });
   }
 }

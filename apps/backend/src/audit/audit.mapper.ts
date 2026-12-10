@@ -172,6 +172,16 @@ function matchRoute(context: EventContext): Omit<AuditEventDraft, 'status'> {
     };
   }
 
+  if (method === 'POST' && /^\/users\/[^/]+\/reset-mfa$/.test(path)) {
+    return {
+      action: AuditAction.UPDATE,
+      module: 'Users',
+      resourceType: 'User',
+      resource: firstString(result?.email, result?.fullName),
+      details: 'Administrator reset MFA so the user can sign in with password only',
+    };
+  }
+
   if (method === 'PATCH' && /^\/users\/[^/]+\/password$/.test(path)) {
     return {
       action: AuditAction.UPDATE,

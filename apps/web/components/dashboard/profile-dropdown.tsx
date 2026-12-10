@@ -61,7 +61,9 @@ function MenuRow({
     />
   );
 
-  if (item.href && item.external) {
+  const isExternal = item.external ?? Boolean(item.href?.startsWith("http"));
+
+  if (item.href && isExternal) {
     return (
       <a
         href={item.href}
@@ -221,14 +223,14 @@ export default function ProfileDropdown({
       label: "Help",
       Icon: HelpCircle,
       href: helpUrl || undefined,
-      external: Boolean(helpUrl),
+      external: helpUrl.startsWith("http"),
       toneClassName: "text-[var(--color-error)]",
     },
     {
       label: "Documentation",
       Icon: BookOpenText,
       href: documentationUrl || undefined,
-      external: Boolean(documentationUrl),
+      external: documentationUrl.startsWith("http"),
     },
   ];
 

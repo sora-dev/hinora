@@ -102,11 +102,6 @@ const authMethodOptions: Array<{
     description: "Standard email and password login",
     required: true,
   },
-  {
-    id: "totp",
-    label: "Authenticator App (TOTP)",
-    description: "Not used yet. MFA currently emails a one-time code from your mail server.",
-  },
 ];
 
 function cx(...classes: Array<string | false | null | undefined>) {

@@ -162,6 +162,7 @@ model User {
   avatarUrl           String?
   preferences         Json?
   mfaEmailEnabled     Boolean    @default(false)
+  mfaBypassUntil      DateTime?
   createdAt           DateTime   @default(now())
   updatedAt           DateTime   @updatedAt
 

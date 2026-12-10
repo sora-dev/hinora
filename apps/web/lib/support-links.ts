@@ -4,8 +4,8 @@
  * Paste URLs here, or set the matching NEXT_PUBLIC_* env vars
  * (.env.local / Vercel). NEXT_PUBLIC_* is baked in at build time.
  */
-const HELP_URL = "https://sorajs.dev";
-const DOCUMENTATION_URL = "https://sorajs.dev";
+const HELP_URL = "/help";
+const DOCUMENTATION_URL = "/help/hinora";
 const TICKETING_URL = "https://help.sorajs.dev";
 
 export function getHelpUrl() {

@@ -32,6 +32,9 @@ export function installApiActorHeaders() {
     const profile = getSessionProfileDisplay();
     const headers = new Headers(init?.headers);
 
+    if (session?.accessToken) {
+      headers.set("Authorization", `Bearer ${session.accessToken}`);
+    }
     if (session?.userId) {
       headers.set("X-Hinora-User-Id", session.userId);
     }

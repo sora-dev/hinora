@@ -465,19 +465,12 @@ export class AuditService implements OnModuleInit {
         ? (resultRecord.user as Record<string, unknown>)
         : null;
 
-    const headerUserId = this.readHeader(request, actorHeaderNames.userId);
-    const headerEmail = this.readHeader(request, actorHeaderNames.email);
+    const jwtUser = (request as Request & { user?: { id?: string; email?: string } }).user;
     const headerName = this.readHeader(request, actorHeaderNames.name);
 
-    const userId = this.readString(
-      headerUserId || resultUser?.id || body.userId,
-    );
-    const email = this.readString(
-      headerEmail || resultUser?.email || body.email,
-    ).toLowerCase();
-    const named = this.readString(
-      headerName || resultUser?.fullName || resultUser?.name,
-    );
+    const userId = this.readString(jwtUser?.id || resultUser?.id);
+    const email = this.readString(jwtUser?.email || resultUser?.email).toLowerCase();
+    const named = this.readString(headerName || resultUser?.fullName || resultUser?.name);
 
     if (userId) {
       const user = await this.prisma.user.findUnique({

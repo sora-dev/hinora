@@ -2,7 +2,9 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -16,10 +18,18 @@ import { ActivityService } from '../activity/activity.service';
 import { OrganizationSettingsService } from '../organization-settings/organization-settings.service';
 import { MailService } from '../mail/mail.service';
 import { UserActivityKind, UserActivityStatus } from '@prisma/client';
+import { AuthRateLimitService } from './auth-rate-limit.service';
+import {
+  JWT_ISSUER,
+  MFA_JWT_AUDIENCE,
+  getMfaJwtSecret,
+} from './jwt-secrets';
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_RESEND_MS = 45 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
+
+type OtpPurpose = 'login' | 'enroll' | 'disable';
 
 type RequestMeta = {
   headers: Record<string, string | string[] | undefined>;
@@ -28,6 +38,8 @@ type RequestMeta = {
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
@@ -36,6 +48,7 @@ export class AuthService {
     private readonly activityService: ActivityService,
     private readonly organizationSettings: OrganizationSettingsService,
     private readonly mailService: MailService,
+    private readonly rateLimit: AuthRateLimitService,
   ) {}
 
   async login(body: Record<string, unknown>, requestMeta: RequestMeta) {
@@ -83,13 +96,34 @@ export class AuthService {
     }
 
     if (this.requiresEmailMfa(user, security.mfaPolicy)) {
-      const challenge = await this.issueEmailOtp(user.id, user.email, 'login');
-      return {
-        mfaRequired: true,
-        mfaToken: challenge.mfaToken,
-        emailHint: this.maskEmail(user.email),
-        ...(challenge.debugCode ? { debugCode: challenge.debugCode } : {}),
-      };
+      try {
+        const challenge = await this.issueEmailOtp(
+          user.id,
+          user.email,
+          'login',
+          requestMeta.ip,
+        );
+        return {
+          mfaRequired: true,
+          mfaToken: challenge.mfaToken,
+          emailHint: this.maskEmail(user.email),
+          ...(challenge.debugCode ? { debugCode: challenge.debugCode } : {}),
+        };
+      } catch (error) {
+        if (error instanceof ServiceUnavailableException) {
+          this.logger.error(
+            `MFA email failed for ${this.maskEmail(user.email)}; completing password login so the account is not locked out.`,
+          );
+          void this.activityService.recordKind(user.id, UserActivityKind.LOGIN, {
+            title: 'MFA email unavailable',
+            description:
+              'Signed in with password because the verification email could not be sent',
+            extra: 'Fix the mail server, then ask users to turn MFA back on if needed.',
+          });
+          return this.completeLogin(user.id, body, requestMeta, maxSessions);
+        }
+        throw error;
+      }
     }
 
     return this.completeLogin(user.id, body, requestMeta, maxSessions);
@@ -99,12 +133,17 @@ export class AuthService {
     const mfaToken = this.readRequiredField(body.mfaToken, 'mfaToken');
     const code = this.readRequiredField(body.code, 'code').replace(/\s/g, '');
     const pending = await this.readPendingMfa(mfaToken);
-    await this.consumeEmailOtp(pending.sub, pending.purpose, code);
+    await this.consumeEmailOtp(
+      pending.sub,
+      pending.purpose,
+      code,
+      requestMeta,
+    );
 
     if (pending.purpose === 'enroll') {
       const user = await this.prisma.user.update({
         where: { id: pending.sub },
-        data: { mfaEmailEnabled: true },
+        data: { mfaEmailEnabled: true, mfaBypassUntil: null },
         select: { id: true, mfaEmailEnabled: true, email: true },
       });
       return {
@@ -113,12 +152,24 @@ export class AuthService {
       };
     }
 
+    if (pending.purpose === 'disable') {
+      await this.prisma.user.update({
+        where: { id: pending.sub },
+        data: { mfaEmailEnabled: false },
+      });
+      await this.prisma.emailOtp.updateMany({
+        where: { userId: pending.sub, consumedAt: null },
+        data: { consumedAt: new Date() },
+      });
+      return { mfaEmailEnabled: false };
+    }
+
     const security = await this.organizationSettings.getSecuritySettings();
     const maxSessions = Number.parseInt(security.maxConcurrentSessions, 10) || 2;
     return this.completeLogin(pending.sub, body, requestMeta, maxSessions);
   }
 
-  async resendEmailOtp(body: Record<string, unknown>) {
+  async resendEmailOtp(body: Record<string, unknown>, requestMeta?: RequestMeta) {
     const mfaToken = this.readRequiredField(body.mfaToken, 'mfaToken');
     const pending = await this.readPendingMfa(mfaToken);
     const user = await this.prisma.user.findUnique({
@@ -128,7 +179,12 @@ export class AuthService {
     if (!user) {
       throw new UnauthorizedException('Verification expired. Sign in again.');
     }
-    const challenge = await this.issueEmailOtp(user.id, user.email, pending.purpose);
+    const challenge = await this.issueEmailOtp(
+      user.id,
+      user.email,
+      pending.purpose,
+      requestMeta?.ip,
+    );
     return {
       mfaRequired: true,
       mfaToken: challenge.mfaToken,
@@ -137,8 +193,7 @@ export class AuthService {
     };
   }
 
-  async enrollEmailMfa(body: Record<string, unknown>) {
-    const userId = this.readRequiredField(body.userId, 'userId');
+  async enrollEmailMfa(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: { id: true, email: true, mfaEmailEnabled: true },
@@ -165,8 +220,7 @@ export class AuthService {
     return this.verifyEmailOtp(body, { headers: {}, ip: '' });
   }
 
-  async disableEmailMfa(body: Record<string, unknown>) {
-    const userId = this.readRequiredField(body.userId, 'userId');
+  async disableEmailMfa(userId: string, body: Record<string, unknown>) {
     const password = this.readRequiredString(body.password, 'password');
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) {
@@ -185,21 +239,16 @@ export class AuthService {
       throw new UnauthorizedException('Current password is incorrect.');
     }
 
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: { mfaEmailEnabled: false },
-    });
-    await this.prisma.emailOtp.updateMany({
-      where: { userId: user.id, consumedAt: null },
-      data: { consumedAt: new Date() },
-    });
-
-    return { mfaEmailEnabled: false };
+    const challenge = await this.issueEmailOtp(user.id, user.email, 'disable');
+    return {
+      mfaRequired: true,
+      mfaToken: challenge.mfaToken,
+      emailHint: this.maskEmail(user.email),
+      ...(challenge.debugCode ? { debugCode: challenge.debugCode } : {}),
+    };
   }
 
-  async listSessions(query: Record<string, string | undefined>) {
-    const userId = this.readRequiredField(query.userId, 'userId');
-    const currentSessionId = query.sessionId?.trim() || undefined;
+  async listSessions(userId: string, currentSessionId?: string) {
 
     const sessions = await this.prisma.userSession.findMany({
       where: { userId, revokedAt: null },
@@ -223,8 +272,11 @@ export class AuthService {
     };
   }
 
-  async touchSession(body: Record<string, unknown>, requestMeta: RequestMeta) {
-    const userId = this.readRequiredField(body.userId, 'userId');
+  async touchSession(
+    userId: string,
+    body: Record<string, unknown>,
+    requestMeta: RequestMeta,
+  ) {
     const session = await this.captureSession(userId, body, requestMeta, {
       sessionId:
         typeof body.sessionId === 'string' ? body.sessionId.trim() : undefined,
@@ -233,8 +285,11 @@ export class AuthService {
     return this.serializeSession(session, true);
   }
 
-  async revokeSession(sessionId: string, body: Record<string, unknown>) {
-    const userId = this.readRequiredField(body.userId, 'userId');
+  async revokeSession(
+    userId: string,
+    sessionId: string,
+    body: Record<string, unknown>,
+  ) {
     const currentSessionId =
       typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
 
@@ -272,8 +327,7 @@ export class AuthService {
     return { ok: true };
   }
 
-  async revokeOtherSessions(body: Record<string, unknown>) {
-    const userId = this.readRequiredField(body.userId, 'userId');
+  async revokeOtherSessions(userId: string, body: Record<string, unknown>) {
     const currentSessionId = this.readRequiredField(body.sessionId, 'sessionId');
 
     await this.prisma.userSession.updateMany({
@@ -292,8 +346,7 @@ export class AuthService {
     return { ok: true };
   }
 
-  async logout(body: Record<string, unknown>) {
-    const userId = this.readRequiredField(body.userId, 'userId');
+  async logout(userId: string, body: Record<string, unknown>) {
     const sessionId =
       typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
 
@@ -322,13 +375,11 @@ export class AuthService {
     return { ok: true };
   }
 
-  async listActivity(query: Record<string, string | undefined>) {
-    const userId = this.readRequiredField(query.userId, 'userId');
+  async listActivity(userId: string) {
     return this.activityService.listForUser(userId);
   }
 
-  async recordExport(body: Record<string, unknown>) {
-    const userId = this.readRequiredField(body.userId, 'userId');
+  async recordExport(userId: string) {
     await this.activityService.recordKind(userId, UserActivityKind.EXPORT);
     return { ok: true };
   }
@@ -598,9 +649,17 @@ export class AuthService {
   }
 
   private requiresEmailMfa(
-    user: { role: Role; mfaEmailEnabled: boolean },
+    user: {
+      role: Role;
+      mfaEmailEnabled: boolean;
+      mfaBypassUntil: Date | null;
+    },
     policy: string,
   ) {
+    if (user.mfaBypassUntil && user.mfaBypassUntil.getTime() > Date.now()) {
+      return false;
+    }
+
     return this.mfaForcedByPolicy(user.role, policy) || user.mfaEmailEnabled;
   }
 
@@ -629,7 +688,10 @@ export class AuthService {
 
     const updatedUser = await this.prisma.user.update({
       where: { id: user.id },
-      data: { lastLoginAt: new Date() },
+      data: {
+        lastLoginAt: new Date(),
+        mfaBypassUntil: null,
+      },
     });
 
     const session = await this.captureSession(updatedUser.id, body, requestMeta);
@@ -655,6 +717,7 @@ export class AuthService {
       role: updatedUser.role,
       status: updatedUser.status,
       sessionId: session.id,
+      typ: 'access',
     };
 
     return {
@@ -681,8 +744,14 @@ export class AuthService {
   private async issueEmailOtp(
     userId: string,
     email: string,
-    purpose: 'login' | 'enroll',
+    purpose: OtpPurpose,
+    ip?: string,
   ) {
+    this.rateLimit.hit(`otp-issue:${userId}`, 8, 15 * 60 * 1000);
+    if (ip) {
+      this.rateLimit.hit(`otp-issue-ip:${ip}`, 20, 15 * 60 * 1000);
+    }
+
     const latest = await this.prisma.emailOtp.findFirst({
       where: { userId, purpose, consumedAt: null },
       orderBy: { createdAt: 'desc' },
@@ -717,14 +786,19 @@ export class AuthService {
       purpose,
     });
     const mfaToken = await this.jwtService.signAsync(
-      { sub: userId, purpose },
-      { expiresIn: '10m' },
+      { sub: userId, purpose, typ: 'mfa' },
+      {
+        secret: getMfaJwtSecret(),
+        expiresIn: '10m',
+        audience: MFA_JWT_AUDIENCE,
+        issuer: JWT_ISSUER,
+      },
     );
 
     return {
       mfaToken,
       debugCode:
-        !delivery.delivered && process.env.NODE_ENV !== 'production'
+        !delivery.delivered && process.env.HINORA_DEV_OTP === '1'
           ? code
           : undefined,
     };
@@ -735,16 +809,24 @@ export class AuthService {
       const payload = await this.jwtService.verifyAsync<{
         sub?: string;
         purpose?: string;
-      }>(mfaToken);
+        typ?: string;
+      }>(mfaToken, {
+        secret: getMfaJwtSecret(),
+        audience: MFA_JWT_AUDIENCE,
+        issuer: JWT_ISSUER,
+      });
       if (
         !payload.sub ||
-        (payload.purpose !== 'login' && payload.purpose !== 'enroll')
+        payload.typ === 'access' ||
+        (payload.purpose !== 'login' &&
+          payload.purpose !== 'enroll' &&
+          payload.purpose !== 'disable')
       ) {
         throw new UnauthorizedException('Invalid verification session.');
       }
       return {
         sub: payload.sub,
-        purpose: payload.purpose as 'login' | 'enroll',
+        purpose: payload.purpose as OtpPurpose,
       };
     } catch (error) {
       if (error instanceof UnauthorizedException) {
@@ -758,9 +840,15 @@ export class AuthService {
 
   private async consumeEmailOtp(
     userId: string,
-    purpose: 'login' | 'enroll',
+    purpose: OtpPurpose,
     code: string,
+    requestMeta?: RequestMeta,
   ) {
+    this.rateLimit.hit(`otp-verify:${userId}`, 20, 15 * 60 * 1000);
+    if (requestMeta?.ip) {
+      this.rateLimit.hit(`otp-verify-ip:${requestMeta.ip}`, 40, 15 * 60 * 1000);
+    }
+
     if (!/^\d{6}$/.test(code)) {
       throw new BadRequestException('Enter the 6-digit code from your email.');
     }
@@ -786,6 +874,19 @@ export class AuthService {
         where: { id: otp.id },
         data: { attempts: { increment: 1 } },
       });
+      const security = await this.organizationSettings.getSecuritySettings();
+      const lockoutMinutes = Number.parseInt(security.lockoutDuration, 10) || 15;
+      const maxAttempts = Number.parseInt(security.maxLoginAttempts, 10) || 5;
+      await this.activityService.recordKind(userId, UserActivityKind.FAILED_LOGIN, {
+        status: UserActivityStatus.FAILED,
+        title: 'Failed verification code',
+        description: 'Incorrect email verification code entered',
+        extra: 'The sign-in code was wrong. Repeated failures can lock the account.',
+        device: requestMeta
+          ? this.readDevicePayload({}, requestMeta)
+          : undefined,
+      });
+      await this.lockIfTooManyFailures(userId, maxAttempts, lockoutMinutes);
       throw new UnauthorizedException('Invalid verification code.');
     }
 
